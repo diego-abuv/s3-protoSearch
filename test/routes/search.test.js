@@ -71,6 +71,49 @@ describe('Search Routes', () => {
       expect(res.body.encontrado).toBe(false);
     });
 
+    it('retorna 400 para pasta com traversal', async () => {
+      const res = await request(app)
+        .post('/buscar-arquivo')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .send({ pasta: '2024/../..', nomeProtocolo: '12345' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('Data inválida');
+      expect(mockService.findFileAndGetSignedUrl).not.toHaveBeenCalled();
+    });
+
+    it('retorna 400 para pasta com data impossivel', async () => {
+      const res = await request(app)
+        .post('/buscar-arquivo')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .send({ pasta: '2024-02-30', nomeProtocolo: '12345' });
+      expect(res.status).toBe(400);
+    });
+
+    it('retorna 400 para pasta nao-string em vez de 500', async () => {
+      const res = await request(app)
+        .post('/buscar-arquivo')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .send({ pasta: ['2024', '01'], nomeProtocolo: '12345' });
+      expect(res.status).toBe(400);
+    });
+
+    it('retorna 400 para termo de busca muito curto', async () => {
+      const res = await request(app)
+        .post('/buscar-arquivo')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .send({ pasta: '2024/01/02', nomeProtocolo: 'ab' });
+      expect(res.status).toBe(400);
+      expect(mockService.findFileAndGetSignedUrl).not.toHaveBeenCalled();
+    });
+
+    it('retorna 400 para termo de busca nao-string', async () => {
+      const res = await request(app)
+        .post('/buscar-arquivo')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .send({ pasta: '2024/01/02', nomeProtocolo: 12345 });
+      expect(res.status).toBe(400);
+    });
+
     it('retorna 400 quando nomeProtocolo ausente', async () => {
       const res = await request(app)
         .post('/buscar-arquivo')

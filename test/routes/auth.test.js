@@ -131,6 +131,24 @@ describe('Auth Routes', () => {
       );
     });
 
+    it('retorna 403 quando ja existe usuario (registro fechado)', async () => {
+      sqlite.all.mockReturnValue([{ id: 1 }]);
+      const res = await request(app)
+        .post('/register')
+        .send({ username: 'outro', password: 'Abcd1234@xyz', adminKey: 'test-admin-key' });
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain('Registro desabilitado');
+    });
+
+    it('retorna 400 para role invalida', async () => {
+      sqlite.all.mockReturnValue([]);
+      const res = await request(app)
+        .post('/register')
+        .send({ username: 'newuser', password: 'Abcd1234@xyz', adminKey: 'test-admin-key', role: 'superuser' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('Perfil inválido');
+    });
+
     it('cria usuario com role customizada', async () => {
       sqlite.get.mockReturnValue(undefined);
       const res = await request(app)
@@ -251,6 +269,20 @@ describe('Auth Routes', () => {
     it('retorna 401 com refresh token invalido', async () => {
       sqlite.get.mockReturnValue(undefined);
       const res = await request(app).post('/refresh').set('Cookie', 'refresh_token=invalid-or-expired');
+      expect(res.status).toBe(401);
+    });
+
+    it('retorna 401 quando a conta esta bloqueada', async () => {
+      sqlite.get.mockReturnValue({
+        user_id: 1,
+        username: 'blockeduser',
+        role: 'user',
+        blocked: 1,
+        token_hash: expect.any(String),
+        revoked: 0,
+        expires_at: '2099-01-01 00:00:00',
+      });
+      const res = await request(app).post('/refresh').set('Cookie', 'refresh_token=<redacted>');
       expect(res.status).toBe(401);
     });
 

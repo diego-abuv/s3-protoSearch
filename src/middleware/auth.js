@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import crypto from 'node:crypto';
 import rateLimit from 'express-rate-limit';
 import { get } from '../db/sqlite.js';
 
@@ -41,9 +42,28 @@ export function jwtMiddleware(req, res, next) {
   }
 }
 
+// 4.5: comparacao em tempo constante. Comparar os hashes SHA-256 (e nao
+// as chaves) evita o erro do timingSafeEqual com tamanhos diferentes e nao
+// expoe o tamanho da chave no tempo de resposta.
+export function safeApiKeyEqual(provided) {
+  if (typeof provided !== 'string' || !API_KEY) return false;
+  const a = crypto.createHash('sha256').update(provided).digest();
+  const b = crypto.createHash('sha256').update(API_KEY).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+// 4.5: a API key nao tinha limite para tentativas erradas.
+export const apiKeyLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Muitas tentativas com API key. Tente novamente daqui um minuto.' },
+});
+
 export function apiKeyMiddleware(req, res, next) {
   const apiKey = req.headers['x-api-key'];
-  if (!apiKey || apiKey !== API_KEY) {
+  if (!safeApiKeyEqual(apiKey)) {
     return res.status(403).json({ error: 'API key inválida' });
   }
   req.user = { id: 0, username: 'api', role: 'api' };
@@ -53,7 +73,7 @@ export function apiKeyMiddleware(req, res, next) {
 export function authMiddleware(req, res, next) {
   const apiKey = req.headers['x-api-key'];
   if (apiKey) {
-    return apiKeyMiddleware(req, res, next);
+    return apiKeyLimiter(req, res, () => apiKeyMiddleware(req, res, next));
   }
   return jwtMiddleware(req, res, next);
 }

@@ -108,6 +108,9 @@ const ACTION_BADGES = {
   admin_block_user: 'badge-outline-danger',
   admin_unblock_user: 'badge-outline-success',
   admin_force_logout: 'badge-outline-warning',
+  download: 'badge-outline-info',
+  register: 'badge-outline-primary',
+  download_denied: 'badge-outline-danger',
   admin_reset_password: 'badge-outline-primary',
 };
 
@@ -136,6 +139,9 @@ const ACTION_LABELS = {
   admin_block_user: 'Bloquear usuario',
   admin_unblock_user: 'Desbloquear usuario',
   admin_force_logout: 'Forcar logout',
+  download: 'Download',
+  register: 'Registro de usuário',
+  download_denied: 'Download negado',
   admin_reset_password: 'Reset senha',
 };
 

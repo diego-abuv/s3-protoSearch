@@ -37,6 +37,10 @@ vi.mock('@aws-sdk/client-s3', () => ({
 }));
 
 import { createApp } from '../../src/app.js';
+import { isValidS3Key } from '../../src/routes/download.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 function makeToken() {
   return jwt.sign({ id: 1, username: 'downloaduser', role: 'user' }, process.env.JWT_SECRET, { expiresIn: '15m' });
@@ -53,6 +57,32 @@ describe('Download Routes', () => {
     vi.clearAllMocks();
     const sqlite = await import('../../src/db/sqlite.js');
     sqlite.get.mockReturnValue({ token_hash: 'active-session-hash' });
+  });
+
+  describe('isValidS3Key', () => {
+    it('aceita chave no formato raiz/AAAA/M/D/arquivo', () => {
+      expect(isValidS3Key('2024/01/02/test.mp3')).toBe(true);
+      expect(isValidS3Key('2024/1/2/test.mp3')).toBe(true);
+    });
+
+    it('aceita raiz configurada em AWS_PREFIX_ROOTS', () => {
+      process.env.AWS_PREFIX_ROOTS = ',audio';
+      expect(isValidS3Key('audio/2024/01/02/test.mp3')).toBe(true);
+      expect(isValidS3Key('2024/01/02/test.mp3')).toBe(true);
+      delete process.env.AWS_PREFIX_ROOTS;
+    });
+
+    it('rejeita chave fora do formato', () => {
+      expect(isValidS3Key('outro-arquivo.mp3')).toBe(false);
+      expect(isValidS3Key('2024/01/test.mp3')).toBe(false);
+      expect(isValidS3Key('2024/13/02/test.mp3')).toBe(false);
+      expect(isValidS3Key('2024/01/02/')).toBe(false);
+      expect(isValidS3Key('/2024/01/02/test.mp3')).toBe(false);
+      expect(isValidS3Key('2024/01/02/../../etc/passwd')).toBe(false);
+      expect(isValidS3Key('2024\\01\\02\\test.mp3')).toBe(false);
+      expect(isValidS3Key('')).toBe(false);
+      expect(isValidS3Key(null)).toBe(false);
+    });
   });
 
   describe('GET /download-local', () => {
@@ -72,6 +102,55 @@ describe('Download Routes', () => {
         .set('Authorization', `Bearer ${makeToken()}`)
         .query({ file: '..\\..\\windows\\system32\\config' });
       expect(res.status).toBe(403);
+    });
+
+    it('retorna 403 quando symlink dentro da base aponta para fora', async () => {
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), 's3-base-'));
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 's3-out-'));
+      try {
+        const outsideFile = path.join(outside, 'segredo.txt');
+        fs.writeFileSync(outsideFile, 'segredo');
+        const link = path.join(base, 'atalho.txt');
+        fs.symlinkSync(outsideFile, link);
+        process.env.PATH_SYMLINK_TEST = base;
+        const res = await request(app)
+          .get('/download-local')
+          .set('Authorization', `Bearer ${makeToken()}`)
+          .query({ file: link });
+        expect(res.status).toBe(403);
+      } finally {
+        delete process.env.PATH_SYMLINK_TEST;
+        fs.rmSync(base, { recursive: true, force: true });
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
+    });
+
+    it('retorna 200 para arquivo real dentro da base', async () => {
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), 's3-base-'));
+      try {
+        const file = path.join(base, 'gravacao.mp3');
+        fs.writeFileSync(file, 'audio');
+        process.env.PATH_SYMLINK_TEST = base;
+        const res = await request(app)
+          .get('/download-local')
+          .set('Authorization', `Bearer ${makeToken()}`)
+          .query({ file });
+        expect(res.status).toBe(200);
+      } finally {
+        delete process.env.PATH_SYMLINK_TEST;
+        fs.rmSync(base, { recursive: true, force: true });
+      }
+    });
+
+    it('registra download_denied na auditoria quando traversal e bloqueado', async () => {
+      const sqlite = await import('../../src/db/sqlite.js');
+      await request(app)
+        .get('/download-local')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .query({ file: '..\\..\\windows\\system32\\config' });
+      expect(sqlite.logAudit).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'download_denied', details: 'origem=local' }),
+      );
     });
   });
 
@@ -106,6 +185,52 @@ describe('Download Routes', () => {
         .set('Authorization', `Bearer ${makeToken()}`)
         .query({ key: '2024/01/02/test.mp3', nome: 'test.mp3' });
       expect(res.status).toBe(200);
+    });
+
+    it('registra download na auditoria quando S3 retorna sucesso', async () => {
+      const sqlite = await import('../../src/db/sqlite.js');
+      mockSend.mockResolvedValue({ Body: Readable.from(['audio content']), ContentType: 'audio/mpeg' });
+      const res = await request(app)
+        .get('/download-s3')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .query({ key: '2024/01/02/test.mp3', nome: 'test.mp3' });
+      expect(res.status).toBe(200);
+      expect(sqlite.logAudit).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'download', target: '2024/01/02/test.mp3', details: 'origem=s3' }),
+      );
+    });
+
+    it('retorna 400 para chave fora do formato permitido', async () => {
+      const res = await request(app)
+        .get('/download-s3')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .query({ key: 'qualquer-coisa.mp3' });
+      expect(res.status).toBe(400);
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    it('remove aspas do nome no Content-Disposition', async () => {
+      mockSend.mockResolvedValue({ Body: Readable.from(['audio']), ContentType: 'audio/mpeg' });
+      const res = await request(app)
+        .get('/download-s3')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .query({ key: '2024/01/02/test.mp3', nome: 'a"b.mp3' });
+      expect(res.status).toBe(200);
+      expect(res.headers['content-disposition']).toContain('filename="ab.mp3"');
+      expect(res.headers['content-disposition']).not.toContain('a"b.mp3');
+    });
+
+    it('registra download_denied na auditoria quando S3 falha', async () => {
+      const sqlite = await import('../../src/db/sqlite.js');
+      mockSend.mockRejectedValue(new Error('S3 error'));
+      const res = await request(app)
+        .get('/download-s3')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .query({ key: '2024/01/02/test.mp3' });
+      expect(res.status).toBe(500);
+      expect(sqlite.logAudit).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'download_denied', target: '2024/01/02/test.mp3' }),
+      );
     });
 
     it('usa filename do parametro nome no header Content-Disposition', async () => {

@@ -53,6 +53,19 @@ async function startServer() {
     process.exit(1);
   }
 
+  // 4.5: segredos curtos sao faceis de adivinhar. Avisa em log (nao impede
+  // a subida: os valores de producao sao desconhecidos aqui). Gere novos
+  // com `openssl rand -hex 32` e rotacione seguindo o docs/SEGURANCA-CORRECOES.md.
+  if (process.env.JWT_SECRET.length < 32) {
+    systemLog.warn('[SEGURANCA] JWT_SECRET com menos de 32 caracteres. Gere um novo com openssl rand -hex 32.');
+  }
+  if (process.env.API_KEY.length < 16) {
+    systemLog.warn('[SEGURANCA] API_KEY com menos de 16 caracteres. Gere uma nova com openssl rand -hex 32.');
+  }
+  if (process.env.ADMIN_KEY.length < 16) {
+    systemLog.warn('[SEGURANCA] ADMIN_KEY com menos de 16 caracteres. Gere uma nova com openssl rand -hex 32.');
+  }
+
   systemLog.info('Iniciando servidor com serviço de busca unificado (S3 com fallback local)...');
   const searchableService = await import('./services/unifiedSearchService.js');
 

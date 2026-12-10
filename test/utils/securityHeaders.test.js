@@ -36,6 +36,19 @@ describe('securityHeaders', () => {
     expect(res.setHeader).toHaveBeenCalledWith('X-Frame-Options', 'SAMEORIGIN');
   });
 
+  it('define CSP com object-src, base-uri e frame-ancestors', () => {
+    const req = mockReq();
+    const res = mockRes();
+    const next = vi.fn();
+
+    securityHeaders(req, res, next);
+
+    const csp = res.setHeader.mock.calls.find(([name]) => name === 'Content-Security-Policy')[1];
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain("base-uri 'self'");
+    expect(csp).toContain("frame-ancestors 'self'");
+  });
+
   it('define Content-Security-Policy com restricoes', () => {
     const req = mockReq();
     const res = mockRes();

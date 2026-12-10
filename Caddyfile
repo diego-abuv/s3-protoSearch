@@ -1,5 +1,9 @@
+# Producao com DNS proprio: troque `localhost` pelo dominio e remova
+# `tls internal` para o Caddy emitir certificado de CA publica.
+# Com `tls internal`, o Caddy usa CA propria: distribua o root.crt dela
+# as maquinas dos usuarios (ver README).
 localhost {
-    tls internal # remover em produção
+    tls internal
 
     handle {
         reverse_proxy s3-protosearch:80 {

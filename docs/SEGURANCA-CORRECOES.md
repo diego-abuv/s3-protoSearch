@@ -105,14 +105,106 @@ O resumo comparativo entre o plano do Claude e a minha análise está em
       painel admin e exportação do CSV.
 - [ ] Opcional: `trivy image <nome-da-imagem>`.
 
-## Próximas etapas (ainda não implementadas)
+## Etapa 2 — Estabilidade e rastreabilidade (concluída em 10/12/2026)
 
-- **Etapa 2:** `pipeline` no download do S3, auditoria de downloads, escrita
-  atômica do banco (`sqlite.js`).
-- **Etapa 3:** restringir keys do `/download-s3`, validar `pasta` e termo de
-  busca, neutralizar fórmulas no CSV, escapar aspas no `escapeHtml`, fechar o
-  `/register` depois do primeiro usuário, validar `role` e revogar sessões no
-  PATCH. Decisões pendentes: tamanho mínimo do termo de busca e confirmar se
-  alguma automação usa o `/register`.
-- **Etapa 4:** descontinuar o modo HTTP, rodar o container sem root, restringir
-  o `/api-docs`, melhorar a `API_KEY` (expiração/revogação/rate limit).
+Commit `9d3baf2`. Testes: 330 passed, lint ok.
+
+- **2.1:** download do S3 usa `stream.pipeline` em vez de `Body.pipe`.
+- **2.2:** downloads (S3 e local) registram auditoria (`action: download`,
+  `origem=s3/local`); tentativas negadas registram `download_denied`. O painel
+  admin ganhou rótulos e filtro para `download`, `download_denied` e `register`.
+- **2.3:** `sqlite.js` `save()` grava em `app.db.tmp` e renomeia (atômico).
+  Retenção de 90 dias da auditoria mantida como está — confirmar com o
+  Jurídico se 90 dias são suficientes.
+
+## Etapa 3 — Validações e controle de acesso (concluída em 10/12/2026)
+
+Commit `a3251b7`. Testes: 358 passed, lint ok.
+
+- **3.1:** `/download-s3` só aceita keys `<raiz>/AAAA/M/D/arquivo`, com a raiz
+  em `AWS_PREFIX_ROOTS` (função exportada `isValidS3Key`, com testes).
+- **3.2:** `pasta` validada (formato `AAAA-M-D` e data real, ex.: 30/02 é
+  inválido); valor não-string dá 400 em vez de 500.
+- **3.3:** termo de busca mínimo de **3 caracteres** por padrão, configurável
+  por `MIN_SEARCH_TERM_LENGTH`. O plano sugeria 6, mas protocolos curtos e os
+  testes existentes usam 5 dígitos — 3 bloqueia a extração com 1–2 caracteres
+  sem quebrar buscas legítimas. Suba para 6 se os protocolos permitirem.
+- **3.4:** CSV neutraliza campos que começam com `= + - @` (apóstrofo inicial).
+- **3.5:** `escapeHtml` escapa `"` e `'` (além de `<`, `>` e `&`).
+- **3.6:** `/register` só funciona com a tabela de usuários vazia (primeiro
+  admin) e passa a ser auditado (`action: register`). README e Swagger
+  atualizados. **Confirmar que nenhuma automação usa essa rota.**
+- **3.7:** `role` validada (`admin`/`user`) em register, `POST` e `PATCH`
+  `/admin/users`; o PATCH revoga os refresh tokens ao trocar senha ou perfil.
+- **N3:** `data-role="${u.role}"` sem escape no painel — resolvido pela
+  validação de `role` + `escapeHtml` com aspas.
+- **N4:** `/download-local` resolve symlinks com `fs.realpathSync` e compara
+  o caminho real com as bases reais.
+- **N5:** rate limit de 30/min nos downloads.
+- **N6:** `/refresh` com rate limit (10/min) e checagem de `blocked`.
+- **N7:** `Content-Disposition` sanitizado (`filename` sem aspas/quebras de
+  linha + `filename*=UTF-8''`).
+- **N8:** admin não pode rebaixar o próprio perfil, nem excluir/bloquear a
+  si mesmo.
+- **N9:** `PATCH` com username duplicado dá 409 (antes era 500 por UNIQUE
+  constraint).
+- **N12:** CSP com `object-src 'none'`, `base-uri 'self'` e
+  `frame-ancestors 'self'`.
+- **4.4 (antecipado):** `/api-docs` desabilitado em produção
+  (`NODE_ENV=production`).
+- **4.5 (parcial):** API key comparada com `timingSafeEqual` sobre o hash
+  SHA-256 e com rate limit (60/min). A chave continua única e sem expiração —
+  expiração/revogação da API key ficou para a refatoração futura.
+
+## Etapa 4 — Endurecimento e HTTPS (concluída em 10/12/2026)
+
+Commit `8dd2aee`. Testes: 358 passed, lint ok.
+
+- **4.1:** `docker-compose.http.yml` removido; `.env.example` e README só
+  documentam HTTPS. Desenvolvimento local sem Docker continua podendo usar HTTP.
+- **4.2:** corrigida a orientação de domínio no README (o placeholder citado
+  não existia no `Caddyfile`) e documentada a distribuição do `root.crt`
+  interno (só o certificado, nunca a chave).
+- **4.3:** `Dockerfile` com `USER node` (+ `chown` de `/app`) e `HEALTHCHECK`.
+  **Antes do deploy: `sudo chown -R 1000:1000 /db` e testar a leitura dos
+  shares em `/sharepoint` como usuário node** — as permissões da montagem
+  CIFS podem impedir o acesso.
+- **4.5:** o servidor avisa em log se `JWT_SECRET` < 32 ou `API_KEY`/
+  `ADMIN_KEY` < 16 caracteres. **Decisão deliberada:** o aviso não impede a
+  subida, porque os valores reais de produção são desconhecidos aqui e travar
+  a subida seria um lockout. Gere valores longos com
+  `openssl rand -hex 32` e rotacione (ver passos manuais).
+- **N10 (Redis):** suporte a senha já existe via `REDIS_URL` (ex.:
+  `redis://:SENHA@redis:6379`); o `.env.example` documenta como ativar o
+  `requirepass`. Não foi ativado por padrão para não quebrar o deploy atual.
+- **N11 (parcial):** hardening aplicado (read_only, tmpfs `/tmp`, `cap_drop:
+  ALL` + `NET_BIND_SERVICE`, `no-new-privileges`, HEALTHCHECK). **Pin de
+  versões/digests das imagens não aplicado** — as tags exatas citadas no plano
+  podem não existir no registry; o pin fica para a rotina mensal de
+  manutenção, junto com o rebuild com `--pull`.
+
+## Verificação final (Etapas 2–4)
+
+- `AWS_BUCKET_NAME=bc-audios npm test`: **358 passed, 0 failed** (16 arquivos).
+- `npm run lint`: **ok**, sem erros.
+- Sem build nem type-check no projeto (JavaScript, sem TypeScript).
+- Não verificado aqui: build Docker, leitura dos shares como usuário node,
+  deploy com Caddy/HTTPS e comportamento com o `.env` real de produção.
+
+## Passos manuais (atualizado — para o Diego, antes/depois do deploy)
+
+- [ ] Backup: `sudo cp /db/app.db /db/app.db.bak-$(date +%F)`.
+- [ ] `sudo chown -R 1000:1000 /db` (o container agora roda como usuário node).
+- [ ] Se o `.env` de produção usa os valores antigos do exemplo para
+      `JWT_SECRET`, `API_KEY` ou `ADMIN_KEY`, rotacionar cada um (e atualizar o
+      n8n, no caso da `API_KEY`). Se a imagem Docker antiga circulou, rotacionar
+      também a AWS Access Key.
+- [ ] Atualizar o `.env` de produção: `NODE_ENV=production`,
+      `PUBLIC_PROTOCOL=https`, `PORT=80`. Confirmar que nenhuma automação usa o
+      `/register` (agora fechado após o primeiro usuário) nem o modo HTTP.
+- [ ] Rebuild: `docker compose -f docker-compose.yml -f docker-compose.https.yml build --pull --no-cache s3-protosearch` e `up -d`. **Não usar `down -v`** (apaga o volume `caddy_data`).
+- [ ] Conferir no container: `ls /app/.env` não existe; `node -v`, `caddy version`, `redis-server --version`; `docker ps` mostra o app `healthy`.
+- [ ] Testar a leitura dos shares em `/sharepoint` e o fluxo completo: login, busca no S3, busca local, os dois downloads, painel admin, exportação do CSV e criação de usuário pelo painel.
+- [ ] Distribuir o `root.crt` do Caddy às máquinas dos usuários, se ainda não foi feito.
+- [ ] Confirmar com o Jurídico se 90 dias de retenção da auditoria são suficientes.
+- [ ] Opcional: ativar senha no Redis (`REDIS_PASSWORD` + `requirepass` + `REDIS_URL` com senha) e `trivy image <nome-da-imagem>`.

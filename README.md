@@ -155,18 +155,21 @@ graph TD
 
 | Modo | Comando | Acesso |
 |------|---------|--------|
-| **HTTP** (dev/local) | `docker compose -f docker-compose.yml -f docker-compose.http.yml up -d` | `http://host:80` |
 | **HTTPS** (produção) | `docker compose -f docker-compose.yml -f docker-compose.https.yml up -d` | `https://dominio` |
 
 ```bash
-# HTTP — app exposta na porta 80
-docker compose -f docker-compose.yml -f docker-compose.http.yml up -d --build
-
 # HTTPS — Caddy na 80/443, app apenas na rede interna
 docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
 ```
 
-> ⚠️ **Antes do primeiro deploy HTTPS**: edite o `Caddyfile` e substitua `seu-dominio-aqui.com.br` pelo domínio real. O Caddy só aceita conexões TLS para domínios explicitamente listados.
+> O modo HTTP via Docker foi descontinuado: senhas e tokens trafegavam em texto claro e o `X-Forwarded-For` podia ser forjado, burlando o rate limit e falsificando o IP da auditoria.
+
+> ⚠️ **Antes do primeiro deploy HTTPS**: o `Caddyfile` do repositório atende apenas `localhost` com `tls internal`. Se os usuários acessam por IP ou DNS, edite o `Caddyfile` e troque `localhost` pelo endereço real. Para domínio público, remova o `tls internal` e deixe o Caddy emitir o certificado de CA pública.
+
+> **Certificado interno**: com `tls internal`, distribua o certificado raiz do Caddy às máquinas dos usuários — sem isso, eles se acostumam a ignorar o aviso do navegador e um certificado falso passaria despercebido. Exporte só o certificado (nunca a chave):
+> ```bash
+> docker compose -f docker-compose.yml -f docker-compose.https.yml cp caddy:/data/caddy/pki/authorities/local/root.crt ./caddy-root.crt
+> ```
 
 > Em modo HTTPS, apenas as portas 80 e 443 do Caddy ficam expostas.
 > A porta 80 da aplicação fica acessível apenas na rede interna do Docker (exposed, não publicada).
@@ -338,7 +341,7 @@ A especificação completa e interativa está disponível em **`/api-docs`** (Sw
 | `POST` | `/refresh` | Cookie `refresh_token` | Renovar access token |
 | `POST` | `/logout` | Bearer / x-api-key | Encerrar sessão |
 | `GET` | `/me` | Bearer / x-api-key | Dados do usuário atual |
-| `POST` | `/register` | `adminKey` no body | Criar novo usuário |
+| `POST` | `/register` | `adminKey` no body | Criar o PRIMEIRO usuário (fecha depois que existe um usuário) |
 | `POST` | `/buscar-arquivo` | Bearer / x-api-key | Buscar arquivo (SSE ou JSON) |
 | `POST` | `/cancel-search/{token}` | Bearer / x-api-key | Cancelar busca SSE |
 | `GET` | `/download-local` | Bearer / x-api-key | Baixar do sistema local |
@@ -467,6 +470,8 @@ docker compose up -d --build
 ```
 
 ### 5. Criar primeiro usuário admin
+
+> O `/register` só funciona enquanto a tabela de usuários estiver vazia. Depois disso ele retorna 403 — novos usuários são criados pelo admin no painel (`/admin/users`).
 
 ```bash
 curl -k -X POST https://s3-protosearch.local/register \

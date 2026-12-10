@@ -3,6 +3,10 @@ import jwt from 'jsonwebtoken';
 
 vi.mock('jsonwebtoken');
 
+vi.mock('express-rate-limit', () => ({
+  default: () => (req, res, next) => next(),
+}));
+
 vi.mock('../../src/db/sqlite.js', () => ({
   get: vi.fn(),
 }));

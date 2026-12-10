@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { validateUsername, sanitizeInput, validatePassword } from '../../src/utils/validation.js';
+import { validateUsername, sanitizeInput, validatePassword, validateRole } from '../../src/utils/validation.js';
 
 describe('validateUsername', () => {
   it('retorna null para usuario valido com ponto', () => {
@@ -111,5 +111,18 @@ describe('validatePassword', () => {
 
   it('retorna erro sem simbolo', () => {
     expect(validatePassword('SenhaForte123')).toBe('Senha deve conter pelo menos um símbolo (@, #, $, etc.).');
+  });
+});
+
+describe('validateRole', () => {
+  it('aceita admin e user', () => {
+    expect(validateRole('admin')).toBeNull();
+    expect(validateRole('user')).toBeNull();
+  });
+
+  it('rejeita qualquer outro valor', () => {
+    expect(validateRole('superuser')).toBe('Perfil inválido.');
+    expect(validateRole('')).toBe('Perfil inválido.');
+    expect(validateRole(undefined)).toBe('Perfil inválido.');
   });
 });
