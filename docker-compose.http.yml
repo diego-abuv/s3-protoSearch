@@ -1,4 +1,0 @@
-services:
-  s3-protosearch:
-    ports:
-      - "80:80"
