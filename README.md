@@ -178,7 +178,7 @@ docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
 
 ```
 # Servidor
-NODE_ENV=busca-ligacoes
+NODE_ENV=production
 
 # Logs
 PUBLIC_HOST=seu-dns-ou-ip-publico
@@ -202,9 +202,9 @@ YEARS_Z2=2019,2020,2021
 SERVER_NAMES=192-168-0-254:AD-MBE,192-168-16-74:STORAGE
 
 # Segurança
-JWT_SECRET=minha-chave-super-secreta
-API_KEY=key-para-n8n
-ADMIN_KEY=chave-para-criar-usuarios
+JWT_SECRET=TROQUE-POR-UM-SEGREDO-LONGO-E-ALEATORIO-COM-PELO-MENOS-32-CARACTERES
+API_KEY=TROQUE-POR-UMA-CHAVE-LONGA-E-ALEATORIA-PARA-O-N8N
+ADMIN_KEY=TROQUE-POR-UMA-CHAVE-LONGA-E-ALEATORIA-PARA-CRIAR-USUARIOS
 ```
 
 ### Variáveis
@@ -212,7 +212,7 @@ ADMIN_KEY=chave-para-criar-usuarios
 | Variável | Obrigatório | Descrição |
 |----------|------------|-----------|
 | `PORT` | Não | Porta do servidor (padrão 80). Usada em `app.listen()` |
-| `NODE_ENV` | Não | Identificador do ambiente (ex: `busca-ligacoes`). Exibido em logs |
+| `NODE_ENV` | Não | Ambiente do Node. Em produção deve ser `production` (sem isso o Express vaza stack traces nos erros). |
 | `PUBLIC_PROTOCOL` | Não | Protocolo público (`http`/`https`), exibido no log |
 | `PUBLIC_HOST` | Não | Host público (IP ou DNS), exibido no log |
 | `AWS_*` | Sim | Credenciais + bucket + região |

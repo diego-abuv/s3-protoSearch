@@ -8,7 +8,7 @@ WORKDIR /app
 COPY package*.json ./
 
 # Instala apenas dependências de produção
-RUN npm install
+RUN npm ci --omit=dev
 
 # Copia o restante do código fonte
 COPY . .
