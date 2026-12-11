@@ -138,8 +138,10 @@ export function createAdminRoutes() {
         throw err;
       }
       // 3.7: ao trocar senha ou perfil, as sessoes abertas continuavam
-      // validas. Revoga os refresh tokens do usuario afetado.
-      if (password || role) {
+      // validas. Revoga os refresh tokens do usuario afetado. So quando o
+      // perfil realmente muda: o painel sempre envia role, e revogar sem
+      // mudanca deslogava o usuario a cada edicao de nome.
+      if (password || (role && role !== user.role)) {
         run('DELETE FROM refresh_tokens WHERE user_id = ?', [req.params.id]);
       }
       save();

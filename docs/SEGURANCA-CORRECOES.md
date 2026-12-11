@@ -183,9 +183,52 @@ Commit `8dd2aee`. Testes: 358 passed, lint ok.
   podem não existir no registry; o pin fica para a rotina mensal de
   manutenção, junto com o rebuild com `--pull`.
 
+## Revisão do Sonnet (11/12/2026) — correções aplicadas
+
+Antes do teste local, o Sonnet revisou a branch e apontou um bloqueador e
+ajustes. Todos os itens foram conferidos no código e corrigidos:
+
+1. **Bloqueador:** o rate limit de downloads era `router.use(...)` e valia
+   para tudo que passava pelo router, incluindo o painel admin (montado
+   depois em `app.js`) — 40 chamadas a `/admin/...` davam 10 respostas 429.
+   Agora o limitador é aplicado só nas duas rotas de download, com teste
+   usando o rate-limit real provando que `/admin/stats` não é limitado e
+   `/download-s3` é.
+2. O PATCH revogava as sessões sempre que `role` vinha preenchido, e o painel
+   sempre envia `role` — editar o nome deslogava o usuário. Agora só revoga
+   se a senha trocou ou o perfil realmente mudou.
+3. `isValidS3Key` exigia exatamente `raiz/AAAA/M/D/arquivo`; agora aceita
+   subpastas dentro do dia (a busca lista por prefixo e traz esses arquivos).
+4. `fs.realpathSync` virou `fs.promises.realpath` com timeout de 5s (mesmo
+   padrão de `localSearchService`) — share CIFS travado não bloqueia mais o
+   servidor; timeout dá 503.
+5. O mínimo do termo de busca agora valida o termo efetivo
+   (`path.parse(termo).name`): `a.ab` não passa mais.
+6. HEALTHCHECK usa `127.0.0.1` em vez de `localhost` (que no Alpine pode
+   resolver para `::1`).
+7. Removido o bloco `overrides` do `package.json` (versões exatas congelavam
+   as dependências); o lockfile manteve as versões corrigidas e os testes
+   passaram sem ele. `cross-spawn`, `brace-expansion` e `minimatch` (dev)
+   atualizados via `npm update`.
+
+Menores também corrigidos: o limite da API key só conta tentativas que
+falham (`skipSuccessfulRequests`), o volume legítimo do n8n não consome o
+limite; `escapeHtml` removido de três pontos que usam `textContent`
+(mostravam `&#39;` na tela); erro do S3 agora registra `download_error`
+(separado de `download_denied`, com rótulo e filtro no painel);
+`Content-Disposition` com fallback ASCII no `filename=` e nome UTF-8 no
+`filename*=`, e `Content-Type` saneado (caractere fora de Latin-1 não faz
+mais o `setHeader` lançar com o stream aberto).
+
+Pendente de decisão: os dois arquivos em `docs/` citam falhas que estavam
+abertas e o repositório é público. Depois do merge elas viram histórico de
+correções já aplicadas, mas enquanto a branch não é mergeada o roteiro está
+exposto. Decidir se ficam no repositório ou saem antes do merge.
+
 ## Verificação final (Etapas 2–4)
 
-- `AWS_BUCKET_NAME=bc-audios npm test`: **358 passed, 0 failed** (16 arquivos).
+- `AWS_BUCKET_NAME=bc-audios npm test`: **358 passed, 0 failed** (16 arquivos);
+  depois da revisão do Sonnet, **364 passed** (17 arquivos).
 - `npm run lint`: **ok**, sem erros.
 - Sem build nem type-check no projeto (JavaScript, sem TypeScript).
 - Não verificado aqui: build Docker, leitura dos shares como usuário node,

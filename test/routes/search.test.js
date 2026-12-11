@@ -106,6 +106,15 @@ describe('Search Routes', () => {
       expect(mockService.findFileAndGetSignedUrl).not.toHaveBeenCalled();
     });
 
+    it('retorna 400 quando o termo efetivo e curto (extensao nao conta)', async () => {
+      const res = await request(app)
+        .post('/buscar-arquivo')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .send({ pasta: '2024/01/02', nomeProtocolo: 'a.ab' });
+      expect(res.status).toBe(400);
+      expect(mockService.findFileAndGetSignedUrl).not.toHaveBeenCalled();
+    });
+
     it('retorna 400 para termo de busca nao-string', async () => {
       const res = await request(app)
         .post('/buscar-arquivo')

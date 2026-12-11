@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import path from 'node:path';
 import rateLimit from 'express-rate-limit';
 import crypto from 'node:crypto';
 import { authMiddleware, hasActiveSession } from '../middleware/auth.js';
@@ -62,7 +63,10 @@ export function createSearchRoutes(searchableService, { heartbeatMs = 20_000 } =
       });
     }
 
-    if (typeof nomeProtocolo !== 'string' || nomeProtocolo.trim().length < MIN_SEARCH_TERM_LENGTH) {
+    // O servico busca por path.parse(termo).name: "a.ab" tem 4 caracteres,
+    // mas a busca viraria "a". Valida o termo efetivo.
+    const effectiveTerm = typeof nomeProtocolo === 'string' ? path.parse(nomeProtocolo.trim()).name : '';
+    if (typeof nomeProtocolo !== 'string' || effectiveTerm.length < MIN_SEARCH_TERM_LENGTH) {
       return res.status(400).json({
         encontrado: false,
         arquivos: null,

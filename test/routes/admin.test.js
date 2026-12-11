@@ -246,6 +246,19 @@ describe('Admin Routes', () => {
       );
     });
 
+    it('nao revoga sessoes quando o perfil nao muda', async () => {
+      sqlite.get.mockReturnValueOnce({ token_hash: 'active-session-hash' }).mockReturnValue({ id: 1, username: 'oldname', role: 'user' });
+      const res = await request(app)
+        .patch('/admin/users/1')
+        .set('Authorization', `Bearer ${makeAdminToken()}`)
+        .send({ username: 'newname', role: 'user' });
+      expect(res.status).toBe(200);
+      expect(sqlite.run).not.toHaveBeenCalledWith(
+        expect.stringContaining('DELETE FROM refresh_tokens'),
+        expect.anything(),
+      );
+    });
+
     it('retorna 409 para username duplicado', async () => {
       sqlite.get
         .mockReturnValueOnce({ token_hash: 'active-session-hash' })

@@ -72,6 +72,11 @@ describe('Download Routes', () => {
       delete process.env.AWS_PREFIX_ROOTS;
     });
 
+    it('aceita subpastas dentro do dia', () => {
+      expect(isValidS3Key('2024/01/02/14h/test.mp3')).toBe(true);
+      expect(isValidS3Key('2024/01/02/14/30/test.mp3')).toBe(true);
+    });
+
     it('rejeita chave fora do formato', () => {
       expect(isValidS3Key('outro-arquivo.mp3')).toBe(false);
       expect(isValidS3Key('2024/01/test.mp3')).toBe(false);
@@ -209,6 +214,17 @@ describe('Download Routes', () => {
       expect(mockSend).not.toHaveBeenCalled();
     });
 
+    it('usa fallback ASCII no filename e UTF-8 no filename*', async () => {
+      mockSend.mockResolvedValue({ Body: Readable.from(['audio']), ContentType: 'audio/mpeg' });
+      const res = await request(app)
+        .get('/download-s3')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .query({ key: '2024/01/02/test.mp3', nome: 'gravação.mp3' });
+      expect(res.status).toBe(200);
+      expect(res.headers['content-disposition']).toContain('filename="grava__o.mp3"');
+      expect(res.headers['content-disposition']).toContain("filename*=UTF-8''grava%C3%A7%C3%A3o.mp3");
+    });
+
     it('remove aspas do nome no Content-Disposition', async () => {
       mockSend.mockResolvedValue({ Body: Readable.from(['audio']), ContentType: 'audio/mpeg' });
       const res = await request(app)
@@ -220,7 +236,7 @@ describe('Download Routes', () => {
       expect(res.headers['content-disposition']).not.toContain('a"b.mp3');
     });
 
-    it('registra download_denied na auditoria quando S3 falha', async () => {
+    it('registra download_error na auditoria quando S3 falha', async () => {
       const sqlite = await import('../../src/db/sqlite.js');
       mockSend.mockRejectedValue(new Error('S3 error'));
       const res = await request(app)
@@ -229,7 +245,7 @@ describe('Download Routes', () => {
         .query({ key: '2024/01/02/test.mp3' });
       expect(res.status).toBe(500);
       expect(sqlite.logAudit).toHaveBeenCalledWith(
-        expect.objectContaining({ action: 'download_denied', target: '2024/01/02/test.mp3' }),
+        expect.objectContaining({ action: 'download_error', target: '2024/01/02/test.mp3' }),
       );
     });
 

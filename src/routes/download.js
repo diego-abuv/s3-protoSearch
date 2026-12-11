@@ -50,7 +50,10 @@ export function isValidS3Key(key) {
   if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) return false;
   return getBucketRootPrefixes().some((root) => {
     const rootSegs = root ? root.replace(/\/$/, '').split('/') : [];
-    if (segments.length !== rootSegs.length + 4) return false;
+    // Subpastas dentro do dia sao permitidas (ex: raiz/2024/01/02/14h/arquivo):
+    // a busca lista por prefixo e traz esses arquivos, entao o download
+    // precisa aceitar o que a busca devolve.
+    if (segments.length < rootSegs.length + 4) return false;
     for (let i = 0; i < rootSegs.length; i++) {
       if (segments[i] !== rootSegs[i]) return false;
     }
@@ -69,6 +72,17 @@ function sanitizeDownloadFilename(nome) {
   return base || 'download';
 }
 
+// O filename= simples so aceita Latin-1 no setHeader; caracteres fora disso
+// fazem o setHeader lancar e o stream do S3 fica aberto. O nome completo
+// (UTF-8) vai no filename*=, o filename= recebe a versao ASCII.
+function asciiFilename(filename) {
+  return filename.replace(/[^\x20-\x7E]/g, '_');
+}
+
+function sanitizeContentType(contentType) {
+  return /^[\w.+-]+\/[\w.+-]+$/.test(contentType || '') ? contentType : 'application/octet-stream';
+}
+
 export function createDownloadRoutes() {
   const router = Router();
 
@@ -82,7 +96,6 @@ export function createDownloadRoutes() {
       res.status(429).send('Muitas requisicoes de download. Tente novamente em instantes.');
     },
   });
-  router.use(downloadLimiter);
 
   const getAllBasePaths = () => {
     const paths = [];
@@ -97,7 +110,7 @@ export function createDownloadRoutes() {
     return paths;
   };
 
-  router.get('/download-local', authMiddleware, (req, res) => {
+  router.get('/download-local', downloadLimiter, authMiddleware, async (req, res) => {
     const rawPath = req.query.file;
     const ctxLog = createContextLogger({ username: req.user.username });
 
@@ -128,20 +141,34 @@ export function createDownloadRoutes() {
 
     // N4: path.resolve nao resolve symlinks. Um symlink dentro de um share
     // apontando para fora permitiria baixar qualquer arquivo do container.
-    // Resolve o caminho real (e as bases) e compara de novo.
+    // Resolve o caminho real (e as bases) e compara de novo. Assincrono com
+    // timeout (mesmo padrao de localSearchService): em share CIFS travado, a
+    // versao sincrona bloquearia o servidor inteiro.
+    const realpathWithTimeout = (p) =>
+      Promise.race([
+        fs.promises.realpath(p),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })), 5000),
+        ),
+      ]);
     let realPath;
     try {
-      realPath = fs.realpathSync(resolvedPath);
-    } catch {
+      realPath = await realpathWithTimeout(resolvedPath);
+    } catch (err) {
+      if (err.code === 'ETIMEDOUT') {
+        return res.status(503).send('Arquivo indisponivel no momento.');
+      }
       return res.status(404).send('Arquivo nao encontrado.');
     }
-    const realBasePaths = validBasePaths.map((base) => {
-      try {
-        return fs.realpathSync(base);
-      } catch {
-        return base;
-      }
-    });
+    const realBasePaths = await Promise.all(
+      validBasePaths.map(async (base) => {
+        try {
+          return await realpathWithTimeout(base);
+        } catch {
+          return base;
+        }
+      }),
+    );
     const isRealPathValid = realBasePaths.some((base) => {
       const normalizedBase = base.replace(/[\\/]$/, '');
       return realPath.startsWith(normalizedBase + path.sep) || realPath === normalizedBase;
@@ -170,7 +197,7 @@ export function createDownloadRoutes() {
     res.download(realPath);
   });
 
-  router.get('/download-s3', authMiddleware, async (req, res) => {
+  router.get('/download-s3', downloadLimiter, authMiddleware, async (req, res) => {
     const { key, nome } = req.query;
     const ctxLog = createContextLogger({ username: req.user.username });
 
@@ -200,10 +227,10 @@ export function createDownloadRoutes() {
       const { Body, ContentType } = await s3Client.send(command);
 
       const filename = sanitizeDownloadFilename(nome || path.basename(key));
-      res.setHeader('Content-Type', ContentType || 'application/octet-stream');
+      res.setHeader('Content-Type', sanitizeContentType(ContentType));
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+        `attachment; filename="${asciiFilename(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
       );
 
       logAudit({
@@ -225,7 +252,7 @@ export function createDownloadRoutes() {
       logAudit({
         user_id: req.user.id,
         username: req.user.username,
-        action: 'download_denied',
+        action: 'download_error',
         target: key,
         details: `origem=s3, erro=${err.message}`,
         ip: req.ip,

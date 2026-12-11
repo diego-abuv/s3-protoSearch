@@ -230,11 +230,11 @@ form.addEventListener('submit', async (event) => {
       const card = document.getElementById('tmpl-error-card').content.cloneNode(true);
       card.querySelector('.fs-6').textContent = 'Resposta inesperada do servidor';
       card.querySelector('.text-secondary.small').textContent =
-        `${parseErr.name}: ${escapeHtml(parseErr.message)} (status ${response.status})`;
+        `${parseErr.name}: ${parseErr.message} (status ${response.status})`;
 
       const pre = card.querySelector('pre');
       if (pre) {
-        pre.textContent = escapeHtml(raw.slice(0, 1000));
+        pre.textContent = raw.slice(0, 1000);
       } else {
         card.querySelector('p').remove();
       }

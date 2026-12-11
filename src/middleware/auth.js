@@ -56,6 +56,9 @@ export function safeApiKeyEqual(provided) {
 export const apiKeyLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 60,
+  // So as tentativas que falham contam: o volume legitimo (n8n) nao pode
+  // consumir o limite que protege contra forca bruta.
+  skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Muitas tentativas com API key. Tente novamente daqui um minuto.' },

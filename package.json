@@ -39,12 +39,5 @@
     "prettier": "^3.8.4",
     "supertest": "^7.2.2",
     "vitest": "^4.1.12"
-  },
-  "overrides": {
-    "body-parser": "2.4.0",
-    "proxy-addr": "2.0.8",
-    "qs": "6.17.1",
-    "ip-address": "10.7.7",
-    "vite": "8.4.2"
   }
 }

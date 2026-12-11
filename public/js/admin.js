@@ -111,6 +111,7 @@ const ACTION_BADGES = {
   download: 'badge-outline-info',
   register: 'badge-outline-primary',
   download_denied: 'badge-outline-danger',
+  download_error: 'badge-outline-warning',
   admin_reset_password: 'badge-outline-primary',
 };
 
@@ -142,6 +143,7 @@ const ACTION_LABELS = {
   download: 'Download',
   register: 'Registro de usuário',
   download_denied: 'Download negado',
+  download_error: 'Erro de download',
   admin_reset_password: 'Reset senha',
 };
 
