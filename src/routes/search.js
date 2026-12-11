@@ -44,8 +44,10 @@ export function createSearchRoutes(searchableService, { heartbeatMs = 20_000 } =
 
   router.post('/buscar-arquivo', authMiddleware, searchLimiter, async (req, res) => {
     const { pasta, nomeProtocolo } = req.body;
+    const ctxLogger = createContextLogger({ username: req.user.username });
 
     if (!pasta || !nomeProtocolo) {
+      ctxLogger.warn('Busca rejeitada: data ou nome do arquivo ausente');
       return res.status(400).json({
         encontrado: false,
         arquivos: null,
@@ -55,6 +57,7 @@ export function createSearchRoutes(searchableService, { heartbeatMs = 20_000 } =
     }
 
     if (!isValidSearchDate(pasta)) {
+      ctxLogger.warn(`Busca rejeitada: data invalida (${typeof pasta === 'string' ? pasta : typeof pasta})`);
       return res.status(400).json({
         encontrado: false,
         arquivos: null,
@@ -67,6 +70,7 @@ export function createSearchRoutes(searchableService, { heartbeatMs = 20_000 } =
     // mas a busca viraria "a". Valida o termo efetivo.
     const effectiveTerm = typeof nomeProtocolo === 'string' ? path.parse(nomeProtocolo.trim()).name : '';
     if (typeof nomeProtocolo !== 'string' || effectiveTerm.length < MIN_SEARCH_TERM_LENGTH) {
+      ctxLogger.warn('Busca rejeitada: termo de busca muito curto');
       return res.status(400).json({
         encontrado: false,
         arquivos: null,
@@ -78,7 +82,6 @@ export function createSearchRoutes(searchableService, { heartbeatMs = 20_000 } =
     const pastaFormatada = pasta.replace(/-/g, '/');
     const wantsSSE = req.headers.accept === 'text/event-stream';
     const start = performance.now();
-    const ctxLogger = createContextLogger({ username: req.user.username });
     let cancelledByUser = false;
 
     res.on('finish', () => {

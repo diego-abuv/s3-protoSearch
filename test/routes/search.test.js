@@ -115,6 +115,19 @@ describe('Search Routes', () => {
       expect(mockService.findFileAndGetSignedUrl).not.toHaveBeenCalled();
     });
 
+    it('loga a rejeicao quando o termo e muito curto', async () => {
+      const logger = await import('../../src/utils/logger.js');
+      const res = await request(app)
+        .post('/buscar-arquivo')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .send({ pasta: '2024/01/02', nomeProtocolo: 'ab' });
+      expect(res.status).toBe(400);
+      const ctxLoggers = logger.createContextLogger.mock.results.map((r) => r.value);
+      expect(
+        ctxLoggers.some((l) => l.warn.mock.calls.some(([msg]) => String(msg).includes('Busca rejeitada'))),
+      ).toBe(true);
+    });
+
     it('retorna 400 para termo de busca nao-string', async () => {
       const res = await request(app)
         .post('/buscar-arquivo')

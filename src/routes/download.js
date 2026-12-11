@@ -194,6 +194,7 @@ export function createDownloadRoutes() {
       details: 'origem=local',
       ip: req.ip,
     });
+    ctxLog.info(`Download local: ${realPath}`);
     res.download(realPath);
   });
 
@@ -241,6 +242,7 @@ export function createDownloadRoutes() {
         details: 'origem=s3',
         ip: req.ip,
       });
+      ctxLog.info(`Download S3: ${key}`);
       // pipeline (e nao Body.pipe) trata erros do fluxo de origem: sem ele,
       // uma queda no meio do download podia chegar ao uncaughtException e
       // derrubar o servidor, ou deixar o socket do S3 preso.

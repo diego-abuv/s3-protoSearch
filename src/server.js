@@ -55,7 +55,7 @@ async function startServer() {
 
   // 4.5: segredos curtos sao faceis de adivinhar. Avisa em log (nao impede
   // a subida: os valores de producao sao desconhecidos aqui). Gere novos
-  // com `openssl rand -hex 32` e rotacione seguindo o docs/SEGURANCA-CORRECOES.md.
+  // com `openssl rand -hex 32` e rotacione os valores em producao.
   if (process.env.JWT_SECRET.length < 32) {
     systemLog.warn('[SEGURANCA] JWT_SECRET com menos de 32 caracteres. Gere um novo com openssl rand -hex 32.');
   }

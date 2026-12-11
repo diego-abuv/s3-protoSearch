@@ -16,6 +16,18 @@ vi.mock('express-rate-limit', () => ({
   default: () => (req, res, next) => next(),
 }));
 
+vi.mock('../../src/utils/logger.js', () => ({
+  systemLog: { info: vi.fn(), error: vi.fn(), success: vi.fn(), warn: vi.fn(), section: vi.fn(), destaque: vi.fn() },
+  createContextLogger: vi.fn(() => ({
+    info: vi.fn(),
+    error: vi.fn(),
+    success: vi.fn(),
+    warn: vi.fn(),
+    section: vi.fn(),
+    destaque: vi.fn(),
+  })),
+}));
+
 vi.mock('../../src/db/sqlite.js', () => ({
   initDatabase: vi.fn().mockResolvedValue(undefined),
   get: vi.fn(),
@@ -234,6 +246,18 @@ describe('Download Routes', () => {
       expect(res.status).toBe(200);
       expect(res.headers['content-disposition']).toContain('filename="ab.mp3"');
       expect(res.headers['content-disposition']).not.toContain('a"b.mp3');
+    });
+
+    it('loga o download no log do container quando S3 retorna sucesso', async () => {
+      const logger = await import('../../src/utils/logger.js');
+      mockSend.mockResolvedValue({ Body: Readable.from(['audio content']), ContentType: 'audio/mpeg' });
+      const res = await request(app)
+        .get('/download-s3')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .query({ key: '2024/01/02/test.mp3', nome: 'test.mp3' });
+      expect(res.status).toBe(200);
+      const ctxLoggers = logger.createContextLogger.mock.results.map((r) => r.value);
+      expect(ctxLoggers.some((l) => l.info.mock.calls.some(([msg]) => String(msg).includes('Download S3')))).toBe(true);
     });
 
     it('registra download_error na auditoria quando S3 falha', async () => {
