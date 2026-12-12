@@ -10,8 +10,7 @@ export default defineConfig({
       include: ['src/**/*.js'],
       // server.js e so o bootstrap (sobe o processo); nao entra na conta.
       exclude: ['src/server.js'],
-      // Meta do SCOPE.md: 90% em tudo. Hoje: statements ~99%, branches ~98%,
-      // functions ~96%, lines ~99%. Nunca abaixar para fazer um commit passar.
+      // Meta do SCOPE.md: 90% em tudo. Nunca abaixar para fazer um commit passar.
       thresholds: {
         statements: 90,
         branches: 90,
