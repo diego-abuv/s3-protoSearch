@@ -29,6 +29,15 @@ export function isValidSearchDate(pasta) {
   return dt.getFullYear() === year && dt.getMonth() === month - 1 && dt.getDate() === day;
 }
 
+function validationError(res, error) {
+  return res.status(400).json({
+    encontrado: false,
+    arquivos: null,
+    status: { s3: 'nao_consultado', local: 'nao_consultado' },
+    error,
+  });
+}
+
 export function createSearchRoutes(searchableService, { heartbeatMs = 20_000 } = {}) {
   const router = Router();
 
@@ -48,22 +57,12 @@ export function createSearchRoutes(searchableService, { heartbeatMs = 20_000 } =
 
     if (!pasta || !nomeProtocolo) {
       ctxLogger.warn('Busca rejeitada: data ou nome do arquivo ausente');
-      return res.status(400).json({
-        encontrado: false,
-        arquivos: null,
-        status: { s3: 'nao_consultado', local: 'nao_consultado' },
-        error: 'Data e nome do arquivo são obrigatórios.',
-      });
+      return validationError(res, 'Data e nome do arquivo são obrigatórios.');
     }
 
     if (!isValidSearchDate(pasta)) {
       ctxLogger.warn(`Busca rejeitada: data invalida (${typeof pasta === 'string' ? pasta : typeof pasta})`);
-      return res.status(400).json({
-        encontrado: false,
-        arquivos: null,
-        status: { s3: 'nao_consultado', local: 'nao_consultado' },
-        error: 'Data inválida.',
-      });
+      return validationError(res, 'Data inválida.');
     }
 
     // O servico busca por path.parse(termo).name: "a.ab" tem 4 caracteres,
@@ -71,12 +70,7 @@ export function createSearchRoutes(searchableService, { heartbeatMs = 20_000 } =
     const effectiveTerm = typeof nomeProtocolo === 'string' ? path.parse(nomeProtocolo.trim()).name : '';
     if (typeof nomeProtocolo !== 'string' || effectiveTerm.length < MIN_SEARCH_TERM_LENGTH) {
       ctxLogger.warn('Busca rejeitada: termo de busca muito curto');
-      return res.status(400).json({
-        encontrado: false,
-        arquivos: null,
-        status: { s3: 'nao_consultado', local: 'nao_consultado' },
-        error: `Termo de busca deve ter ao menos ${MIN_SEARCH_TERM_LENGTH} caracteres.`,
-      });
+      return validationError(res, `Termo de busca deve ter ao menos ${MIN_SEARCH_TERM_LENGTH} caracteres.`);
     }
 
     const pastaFormatada = pasta.replace(/-/g, '/');
