@@ -8,12 +8,12 @@ import { createContextLogger } from '../utils/logger.js';
 import { validatePassword, validateUsername, validateRole, sanitizeInput } from '../utils/validation.js';
 import { loginLimiter, authMiddleware } from '../middleware/auth.js';
 
-const ACCESS_EXPIRES = '15m';
+const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 const REFRESH_EXPIRES_HOURS = 2.5;
 
 function generateAccessToken(user) {
   return jwt.sign({ id: user.id, username: user.username, role: user.role }, process.env.JWT_SECRET, {
-    expiresIn: ACCESS_EXPIRES,
+    expiresIn: ACCESS_TOKEN_TTL_SECONDS,
   });
 }
 
@@ -171,7 +171,7 @@ export function createAuthRoutes() {
     });
 
     createContextLogger({ username: user.username }).info('Login realizado com sucesso');
-    res.json({ access_token: accessToken, expires_in: 900 });
+    res.json({ access_token: accessToken, expires_in: ACCESS_TOKEN_TTL_SECONDS });
   });
 
   router.post('/refresh', refreshLimiter, (req, res) => {
@@ -203,7 +203,7 @@ export function createAuthRoutes() {
       maxAge: REFRESH_EXPIRES_HOURS * 60 * 60 * 1000,
     });
 
-    res.json({ access_token: accessToken, expires_in: 900 });
+    res.json({ access_token: accessToken, expires_in: ACCESS_TOKEN_TTL_SECONDS });
   });
 
   router.post('/logout', authMiddleware, (req, res) => {
