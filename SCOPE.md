@@ -42,7 +42,7 @@ Run all of these and make sure they pass before any commit:
 
 ```bash
 npm ci
-AWS_BUCKET_NAME=<bucket> npm test
+npm test
 npm run lint
 npm run test:coverage
 ```

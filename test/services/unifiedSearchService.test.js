@@ -192,7 +192,7 @@ describe('findFileAndGetSignedUrl', () => {
       arquivos: null,
       status: { s3: 'nao_encontrado', local: 'nao_encontrado' },
       _meta: {
-        bucket: 'bc-audios',
+        bucket: 'test-bucket',
         prefixes: ['2023/01/01/', '2023/01/01/'],
         servers: ['STORAGE', 'BACKUP'],
         tempo_s3: '0.21s',
@@ -204,7 +204,7 @@ describe('findFileAndGetSignedUrl', () => {
 
     expect(result.arquivos).toBeNull();
     expect(result._meta).toEqual({
-      bucket: 'bc-audios',
+      bucket: 'test-bucket',
       prefixes: ['2023/01/01/', '2023/01/01/'],
       servers: ['STORAGE', 'BACKUP'],
       tempo_s3: '0.21s',

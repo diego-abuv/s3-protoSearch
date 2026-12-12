@@ -550,7 +550,7 @@ describe('Search Routes', () => {
         arquivos: [{ url: 'url', nome: 'file.mp3' }],
         status: { s3: 'ok', local: 'ok' },
         _meta: {
-          bucket: 'bc-audios',
+          bucket: 'test-bucket',
           prefixes: ['2024/01/02/', 'audio/2024/01/02/'],
           servers: ['STORAGE'],
           tempo_s3: '0.10',
@@ -566,7 +566,7 @@ describe('Search Routes', () => {
 
       expect(res.status).toBe(200);
       const auditCall = sqlite.logAudit.mock.calls.find(([arg]) => arg.action === 'search');
-      expect(auditCall[0].details).toContain('bucket=bc-audios');
+      expect(auditCall[0].details).toContain('bucket=test-bucket');
       expect(auditCall[0].details).toContain('prefixos=2024/01/02/;audio/2024/01/02/');
       expect(auditCall[0].details).toContain('tempo_s3=0.10');
       expect(auditCall[0].details).toContain('tempo_local=0.20');

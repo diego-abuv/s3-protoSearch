@@ -158,7 +158,7 @@ describe('findFileAndGetSignedUrl', () => {
     expect(result.arquivos[0].downloadUrl).toContain('/download-s3?key=');
     expect(result.arquivos[0].downloadUrl).toContain(encodeURIComponent('2024/01/02/0336637208_audio.wav'));
     expect(result.arquivos[0].nomeParaDownload).toBe('0336637208_audio.wav');
-    expect(result._meta.bucket).toBe('bc-audios');
+    expect(result._meta.bucket).toBe('test-bucket');
     expect(result._meta.cache).toBe(false);
   });
 
@@ -170,7 +170,7 @@ describe('findFileAndGetSignedUrl', () => {
     const result = await findFileAndGetSignedUrl('2024/01/02', '0336637208');
 
     expect(result.arquivos).toBeNull();
-    expect(result._meta.bucket).toBe('bc-audios');
+    expect(result._meta.bucket).toBe('test-bucket');
   });
 
   it('propaga erro quando S3 lanca excecao', async () => {
@@ -276,7 +276,7 @@ describe('findFileAndGetSignedUrl', () => {
     const result = await findFileAndGetSignedUrl('2024/01/02', 'protocolo');
 
     expect(result.arquivos).toHaveLength(1);
-    expect(result._meta).toEqual({ bucket: 'bc-audios', prefixes: [], cache: true });
+    expect(result._meta).toEqual({ bucket: 'test-bucket', prefixes: [], cache: true });
     expect(mockSend).not.toHaveBeenCalled();
   });
 
