@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import path from 'node:path';
-import rateLimit from 'express-rate-limit';
+import { createRateLimiter } from '../utils/rateLimit.js';
 import crypto from 'node:crypto';
 import { authMiddleware, hasActiveSession } from '../middleware/auth.js';
 import { sanitizeError } from '../utils/errorCodes.js';
@@ -41,11 +41,8 @@ function validationError(res, error) {
 export function createSearchRoutes(searchableService, { heartbeatMs = 20_000 } = {}) {
   const router = Router();
 
-  const searchLimiter = rateLimit({
-    windowMs: 60 * 1000,
+  const searchLimiter = createRateLimiter({
     max: 30,
-    standardHeaders: true,
-    legacyHeaders: false,
     handler: (req, res) => {
       res.status(429).json({ error: 'Muitas requisições. Tente novamente em instantes.' });
     },

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import path from 'path';
 import fs from 'node:fs';
-import rateLimit from 'express-rate-limit';
+import { createRateLimiter } from '../utils/rateLimit.js';
 import { pipeline } from 'node:stream';
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
@@ -107,11 +107,8 @@ export function createDownloadRoutes() {
   const router = Router();
 
   // N5: downloads sem rate limit permitiam exfiltracao em massa ilimitada.
-  const downloadLimiter = rateLimit({
-    windowMs: 60 * 1000,
+  const downloadLimiter = createRateLimiter({
     max: 30,
-    standardHeaders: true,
-    legacyHeaders: false,
     handler: (req, res) => {
       res.status(429).send('Muitas requisicoes de download. Tente novamente em instantes.');
     },

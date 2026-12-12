@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
-import rateLimit from 'express-rate-limit';
+import { createRateLimiter } from '../utils/rateLimit.js';
 import { logAudit, get, all, run, save } from '../db/sqlite.js';
 import { createContextLogger } from '../utils/logger.js';
 import { validatePassword, validateUsername, validateRole, sanitizeInput } from '../utils/validation.js';
@@ -40,16 +40,18 @@ function revokeRefreshToken(raw) {
 export function createAuthRoutes() {
   const router = Router();
 
-  const refreshLimiter = rateLimit({
-    windowMs: 60 * 1000,
+  const refreshLimiter = createRateLimiter({
     max: 10,
-    message: { error: 'Muitas tentativas de renovacao. Tente novamente daqui um minuto.' },
+    standardHeaders: false,
+    legacyHeaders: true,
+    message: 'Muitas tentativas de renovacao. Tente novamente daqui um minuto.',
   });
 
-  const registerLimiter = rateLimit({
-    windowMs: 60 * 1000,
+  const registerLimiter = createRateLimiter({
     max: 3,
-    message: { error: 'Muitas tentativas de registro. Tente novamente daqui um minuto.' },
+    standardHeaders: false,
+    legacyHeaders: true,
+    message: 'Muitas tentativas de registro. Tente novamente daqui um minuto.',
   });
 
   router.post('/register', registerLimiter, (req, res) => {

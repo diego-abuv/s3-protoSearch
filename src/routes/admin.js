@@ -1,17 +1,14 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
-import rateLimit from 'express-rate-limit';
+import { createRateLimiter } from '../utils/rateLimit.js';
 import { authMiddleware, adminMiddleware } from '../middleware/auth.js';
 import { all, get, run, save, logAudit } from '../db/sqlite.js';
 import { validatePassword, validateUsername, validateRole, sanitizeInput } from '../utils/validation.js';
 import { createContextLogger } from '../utils/logger.js';
 
-const adminLimiter = rateLimit({
-  windowMs: 60 * 1000,
+const adminLimiter = createRateLimiter({
   max: 300,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Muitas requisições. Tente novamente.' },
+  message: 'Muitas requisições. Tente novamente.',
 });
 
 const SEARCH_RESULT_EXPR = `(CASE
