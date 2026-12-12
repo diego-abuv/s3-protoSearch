@@ -33,7 +33,6 @@ export async function cacheSet(key, value, ttl = DEFAULT_TTL) {
   try {
     await redis.setex(key, ttl, JSON.stringify(value));
   } catch {
-    // fallback silencioso
   }
 }
 
@@ -44,7 +43,6 @@ export async function cacheDel(pattern) {
     const keys = await redis.keys(pattern);
     if (keys.length) await redis.del(...keys);
   } catch {
-    // fallback silencioso
   }
 }
 

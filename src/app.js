@@ -38,7 +38,7 @@ export async function createApp(searchableService, searchOptions) {
 
   await initDatabase();
 
-  // 4.4: a documentacao da API era publica para quem esta na rede e mostra
+  // A documentacao da API era publica para quem esta na rede e mostra
   // todas as rotas. Em producao ela fica desabilitada (NODE_ENV=production).
   if (process.env.NODE_ENV !== 'production') {
     app.use(

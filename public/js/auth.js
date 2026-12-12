@@ -1,4 +1,3 @@
-// auth.js — Módulo de autenticação
 // Access token armazenado em memória (nunca em localStorage/sessionStorage)
 // Refresh token fica em cookie httpOnly (gerenciado pelo servidor)
 

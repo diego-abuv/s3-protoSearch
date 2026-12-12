@@ -73,14 +73,14 @@ export function createAuthRoutes() {
       return res.status(403).json({ error: 'chave de admin inválida' });
     }
 
-    // 3.7: role sem validacao permitia criar admin com qualquer texto.
+    // Role sem validacao permitia criar admin com qualquer texto.
     const role = req.body.role || 'user';
     const roleError = validateRole(role);
     if (roleError) {
       return res.status(400).json({ error: roleError });
     }
 
-    // 3.6: /register e o caminho para criar o PRIMEIRO admin. Depois que
+    // /register e o caminho para criar o PRIMEIRO admin. Depois que
     // existe ao menos um usuario, ele fecha: novos usuarios sao criados
     // pelo admin no painel. (Usa all() porque get() ja e usado abaixo para
     // a checagem de usuario existente.)
@@ -186,7 +186,7 @@ export function createAuthRoutes() {
       [hash],
     );
 
-    // N6: o bloqueio depende de apagar os tokens, mas um token emitido
+    // O bloqueio depende de apagar os tokens, mas um token emitido
     // antes do bloqueio nao pode renovar mesmo que ainda exista.
     if (!stored || stored.blocked) return res.status(401).json({ error: 'refresh token inválido ou expirado' });
 

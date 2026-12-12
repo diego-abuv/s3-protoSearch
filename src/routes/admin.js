@@ -135,7 +135,7 @@ export function createAdminRoutes() {
     const user = get('SELECT * FROM users WHERE id = ?', [req.params.id]);
     if (!user) return res.status(404).json({ error: 'Usuário não encontrado' });
 
-    // N8: o admin nao pode rebaixar o proprio perfil (lockout de admin).
+    // O admin nao pode rebaixar o proprio perfil (lockout de admin).
     if (role && String(req.user.id) === String(req.params.id) && role !== user.role) {
       return res.status(403).json({ error: 'Você não pode alterar o próprio perfil.' });
     }
@@ -151,7 +151,7 @@ export function createAdminRoutes() {
       const sanitized = sanitizeInput(username);
       const userError = validateUsername(sanitized);
       if (userError) return res.status(400).json({ error: userError });
-      // N9: sem essa checagem, username duplicado estourava UNIQUE constraint
+      // Sem essa checagem, username duplicado estourava UNIQUE constraint
       // e dava 500 sem tratamento (o POST ja checava).
       const clash = get('SELECT id FROM users WHERE username = ? AND id != ?', [sanitized, req.params.id]);
       if (clash && String(clash.id) !== String(req.params.id)) {
@@ -181,7 +181,7 @@ export function createAdminRoutes() {
         }
         throw err;
       }
-      // 3.7: ao trocar senha ou perfil, as sessoes abertas continuavam
+      // Ao trocar senha ou perfil, as sessoes abertas continuavam
       // validas. Revoga os refresh tokens do usuario afetado. So quando o
       // perfil realmente muda: o painel sempre envia role, e revogar sem
       // mudanca deslogava o usuario a cada edicao de nome.

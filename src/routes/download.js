@@ -39,7 +39,7 @@ function getBucketRootPrefixes() {
   return roots.length > 0 ? [...new Set(roots)] : [''];
 }
 
-// 3.1: /download-s3 so aceita chaves no formato <raiz>/AAAA/M/D/arquivo,
+// /download-s3 so aceita chaves no formato <raiz>/AAAA/M/D/arquivo,
 // com a raiz em AWS_PREFIX_ROOTS. Sem isso, qualquer objeto do bucket que
 // a credencial alcanca podia ser baixado por qualquer usuario logado.
 export function isValidS3Key(key) {
@@ -65,7 +65,7 @@ export function isValidS3Key(key) {
   });
 }
 
-// N7: nome de arquivo seguro para o Content-Disposition (sem aspas/quebras
+// Nome de arquivo seguro para o Content-Disposition (sem aspas/quebras
 // de linha, que permitiriam sair do quoted-string e injetar diretivas).
 function sanitizeDownloadFilename(nome) {
   const base = path.basename(nome || '').replace(/["\r\n]/g, '');
@@ -106,7 +106,7 @@ function isWithinBasePaths(candidate, basePaths) {
 export function createDownloadRoutes() {
   const router = Router();
 
-  // N5: downloads sem rate limit permitiam exfiltracao em massa ilimitada.
+  // Downloads sem rate limit permitiam exfiltracao em massa ilimitada.
   const downloadLimiter = createRateLimiter({
     max: 30,
     handler: (req, res) => {
@@ -146,7 +146,7 @@ export function createDownloadRoutes() {
       return res.status(403).send('Acesso negado.');
     }
 
-    // N4: path.resolve nao resolve symlinks. Um symlink dentro de um share
+    // Path.resolve nao resolve symlinks. Um symlink dentro de um share
     // apontando para fora permitiria baixar qualquer arquivo do container.
     // Resolve o caminho real (e as bases) e compara de novo. Assincrono com
     // timeout (mesmo padrao de localSearchService): em share CIFS travado, a

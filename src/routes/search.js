@@ -9,13 +9,13 @@ import { logAudit } from '../db/sqlite.js';
 
 const searchTokens = new Map();
 
-// 3.3: tamanho minimo do termo de busca (configuravel via env). Sem minimo,
+// Tamanho minimo do termo de busca (configuravel via env). Sem minimo,
 // a busca "contem" com 1 caractere retorna quase tudo do dia e facilita a
 // extracao em massa. Padrao 3: cobre protocolos curtos; suba para 6 com
 // MIN_SEARCH_TERM_LENGTH=6 se os protocolos permitirem.
 const MIN_SEARCH_TERM_LENGTH = Math.max(1, parseInt(process.env.MIN_SEARCH_TERM_LENGTH || '3', 10) || 3);
 
-// 3.2: valida a data da busca. Sem validacao, `pasta` era usada para montar
+// Valida a data da busca. Sem validacao, `pasta` era usada para montar
 // caminhos sem checagem (e um valor nao-string quebrava fora do try, com 500).
 export function isValidSearchDate(pasta) {
   if (typeof pasta !== 'string') return false;

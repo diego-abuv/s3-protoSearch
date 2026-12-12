@@ -40,7 +40,7 @@ export function jwtMiddleware(req, res, next) {
   }
 }
 
-// 4.5: comparacao em tempo constante. Comparar os hashes SHA-256 (e nao
+// Comparacao em tempo constante. Comparar os hashes SHA-256 (e nao
 // as chaves) evita o erro do timingSafeEqual com tamanhos diferentes e nao
 // expoe o tamanho da chave no tempo de resposta.
 export function safeApiKeyEqual(provided) {
@@ -50,7 +50,7 @@ export function safeApiKeyEqual(provided) {
   return crypto.timingSafeEqual(a, b);
 }
 
-// 4.5: a API key nao tinha limite para tentativas erradas.
+// A API key nao tinha limite para tentativas erradas.
 export const apiKeyLimiter = createRateLimiter({
   max: 60,
   // So as tentativas que falham contam: o volume legitimo (n8n) nao pode
