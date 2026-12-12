@@ -7,13 +7,14 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.js'],
-      // Meta do SCOPE.md: 90% em tudo. Hoje: statements ~89%, branches ~82%,
-      // functions ~90%, lines ~91%. Os thresholds sobem conforme a cobertura
-      // melhora; nunca abaixar para fazer um commit passar.
+      // server.js e so o bootstrap (sobe o processo); nao entra na conta.
+      exclude: ['src/server.js'],
+      // Meta do SCOPE.md: 90% em tudo. Hoje: statements ~99%, branches ~98%,
+      // functions ~96%, lines ~99%. Nunca abaixar para fazer um commit passar.
       thresholds: {
-        statements: 89,
-        branches: 81,
-        functions: 89,
+        statements: 90,
+        branches: 90,
+        functions: 90,
         lines: 90,
       },
     },

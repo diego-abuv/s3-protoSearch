@@ -532,6 +532,72 @@ describe('Search Routes', () => {
         expect.stringContaining('Response: 500 POST /buscar-arquivo (erro: Falha interna)'),
       );
     });
+
+    it('retorna 400 para mes ou dia fora do intervalo', async () => {
+      for (const pasta of ['2024-13-02', '2024-01-32', '2024-00-10']) {
+        const res = await request(app)
+          .post('/buscar-arquivo')
+          .set('Authorization', `Bearer ${makeToken()}`)
+          .send({ pasta, nomeProtocolo: '12345' });
+        expect(res.status).toBe(400);
+        expect(res.body.error).toContain('Data inválida');
+      }
+      expect(mockService.findFileAndGetSignedUrl).not.toHaveBeenCalled();
+    });
+
+    it('registra bucket, prefixos, tempos e cache do _meta na auditoria', async () => {
+      mockService.findFileAndGetSignedUrl.mockResolvedValue({
+        arquivos: [{ url: 'url', nome: 'file.mp3' }],
+        status: { s3: 'ok', local: 'ok' },
+        _meta: {
+          bucket: 'bc-audios',
+          prefixes: ['2024/01/02/', 'audio/2024/01/02/'],
+          servers: ['STORAGE'],
+          tempo_s3: '0.10',
+          tempo_local: '0.20',
+          cache: false,
+        },
+      });
+
+      const res = await request(app)
+        .post('/buscar-arquivo')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .send({ pasta: '2024/01/02', nomeProtocolo: '12345' });
+
+      expect(res.status).toBe(200);
+      const auditCall = sqlite.logAudit.mock.calls.find(([arg]) => arg.action === 'search');
+      expect(auditCall[0].details).toContain('bucket=bc-audios');
+      expect(auditCall[0].details).toContain('prefixos=2024/01/02/;audio/2024/01/02/');
+      expect(auditCall[0].details).toContain('tempo_s3=0.10');
+      expect(auditCall[0].details).toContain('tempo_local=0.20');
+      expect(auditCall[0].details).toContain('cache=false');
+      // Com s3 e local ok, o log de finish nao lista status pendentes.
+      const loggerMod = await import('../../src/utils/logger.js');
+      const ctxLogger = loggerMod.createContextLogger.mock.results[0].value;
+      expect(ctxLogger.info).toHaveBeenCalledWith(expect.stringContaining('(encontrado: 1)'));
+    });
+
+    it('SSE retorna resultado nao encontrado quando o servico retorna null', async () => {
+      mockService.findFileAndGetSignedUrl.mockResolvedValue(null);
+
+      const res = await request(app)
+        .post('/buscar-arquivo')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .set('Accept', 'text/event-stream')
+        .send({ pasta: '2024/01/02', nomeProtocolo: '12345' });
+
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toContain('text/event-stream');
+      expect(res.text).toContain('event: result');
+      expect(res.text).toContain('"encontrado":false');
+      expect(res.text).toContain('"s3":"nao_consultado"');
+      expect(sqlite.logAudit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'search',
+          details: expect.stringContaining('encontrados=0'),
+        }),
+      );
+    });
   });
 
   describe('SSE session revocation', () => {
@@ -561,6 +627,31 @@ describe('Search Routes', () => {
         .timeout(5000);
 
       expect(res.text).toContain('event: session_revoked');
+    }, 10000);
+
+    it('envia heartbeat e conclui a busca quando a sessao continua ativa', async () => {
+      // sqlite.get retorna a sessao ativa (beforeEach), inclusive nas
+      // checagens do heartbeat (heartbeatMs=50 na criacao do app).
+      mockService.findFileAndGetSignedUrl.mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 180));
+        return {
+          arquivos: [{ url: 'url', nome: 'file.mp3' }],
+          status: { s3: 'ok', local: 'nao_consultado' },
+        };
+      });
+
+      const res = await request(app)
+        .post('/buscar-arquivo')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .set('Accept', 'text/event-stream')
+        .send({ pasta: '2024/01/02', nomeProtocolo: '12345' })
+        .timeout(5000);
+
+      expect(res.status).toBe(200);
+      expect(res.text).toContain('event: heartbeat');
+      expect(res.text).not.toContain('event: session_revoked');
+      expect(res.text).toContain('event: result');
+      expect(res.text).toContain('"encontrado":true');
     }, 10000);
   });
 

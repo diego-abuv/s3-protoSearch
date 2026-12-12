@@ -318,4 +318,167 @@ describe('findFileAndGetSignedUrl', () => {
       vi.useRealTimers();
     }
   });
+
+  it('limita buscas locais simultaneas e enfileira a terceira', async () => {
+    cacheGet.mockResolvedValue(null);
+    findInS3.mockResolvedValue({ arquivos: null, _meta: { bucket: 'b', prefixes: [], cache: false } });
+    const localResolvers = [];
+    findLocally.mockImplementation(() => new Promise((resolve) => localResolvers.push(resolve)));
+
+    const searches = ['protocolo1', 'protocolo2', 'protocolo3'].map((protocolo) =>
+      findFileAndGetSignedUrl('2024/01/02', protocolo),
+    );
+
+    await new Promise((r) => setImmediate(r));
+    expect(findLocally).toHaveBeenCalledTimes(2);
+
+    localResolvers[0]({ arquivos: null, _meta: { servers: [] } });
+    await new Promise((r) => setImmediate(r));
+    expect(findLocally).toHaveBeenCalledTimes(3);
+
+    localResolvers[1]({ arquivos: null, _meta: { servers: [] } });
+    localResolvers[2]({ arquivos: null, _meta: { servers: [] } });
+    const results = await Promise.all(searches);
+
+    expect(results.map((r) => r.status.local)).toEqual(['nao_encontrado', 'nao_encontrado', 'nao_encontrado']);
+  });
+
+  it('tolera respostas do S3 e do local sem _meta', async () => {
+    cacheGet.mockResolvedValue(null);
+    findInS3.mockResolvedValue({ arquivos: null });
+    findLocally.mockResolvedValue({ arquivos: null });
+
+    const result = await findFileAndGetSignedUrl('2024/01/02', 'protocolo');
+
+    expect(result.arquivos).toBeNull();
+    expect(result.status).toEqual({ s3: 'nao_encontrado', local: 'nao_encontrado' });
+    expect(result._meta.servers).toEqual([]);
+    expect(result._meta.sharesIndisponiveis).toEqual([]);
+    expect(result._meta.tempo_s3).toMatch(/^\d+\.\d{2}s$/);
+    expect(result._meta.tempo_local).toMatch(/^\d+\.\d{2}s$/);
+  });
+
+  it('preserva sharesIndisponiveis do local mesmo sem lista de servidores', async () => {
+    cacheGet.mockResolvedValue(null);
+    findInS3.mockResolvedValue({ arquivos: null, _meta: { bucket: 'b', prefixes: [], cache: false } });
+    findLocally.mockResolvedValue({
+      arquivos: null,
+      _meta: { sharesIndisponiveis: ['STORAGE:rede'] },
+      erro: 'share indisponivel: STORAGE:rede',
+    });
+
+    const result = await findFileAndGetSignedUrl('2024/01/02', 'protocolo');
+
+    expect(result._meta.servers).toEqual([]);
+    expect(result._meta.sharesIndisponiveis).toEqual(['STORAGE:rede']);
+    expect(result.status.local).toContain('erro');
+  });
+
+  it('trata lista vazia do local como nao encontrado', async () => {
+    cacheGet.mockResolvedValue(null);
+    findInS3.mockResolvedValue({ arquivos: null, _meta: { bucket: 'b', prefixes: [], cache: false } });
+    findLocally.mockResolvedValue({ arquivos: [], _meta: { servers: ['STORAGE'] } });
+
+    const result = await findFileAndGetSignedUrl('2024/01/02', 'protocolo');
+
+    expect(result.arquivos).toBeNull();
+    expect(result.status).toEqual({ s3: 'nao_encontrado', local: 'nao_encontrado' });
+    expect(cacheSet).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ arquivos: null }), 15);
+  });
+
+  it('descarta resultado do S3 quando o cancelamento ocorre durante a busca no S3', async () => {
+    const externalAbort = new AbortController();
+    cacheGet.mockResolvedValue(null);
+    let s3Resolve;
+    findInS3.mockImplementation(() => new Promise((resolve) => { s3Resolve = resolve; }));
+    findLocally.mockResolvedValue({ arquivos: null, _meta: { servers: [] } });
+
+    const searchPromise = findFileAndGetSignedUrl(
+      '2024/01/02',
+      'protocolo',
+      undefined,
+      undefined,
+      externalAbort.signal,
+    );
+    await new Promise((r) => setImmediate(r));
+    externalAbort.abort();
+    s3Resolve({
+      arquivos: [{ downloadUrl: '/download-s3?key=file.mp3', nomeParaDownload: 'file.mp3' }],
+      _meta: { bucket: 'b', prefixes: [], cache: false },
+    });
+
+    const result = await searchPromise;
+
+    expect(result.arquivos).toBeNull();
+    expect(result.status).toEqual({ s3: 'cancelado', local: 'cancelado', cancelado: true });
+    expect(findLocally).toHaveBeenCalled();
+    expect(cacheSet).not.toHaveBeenCalled();
+  });
+
+  it('descarta resultado local quando o cancelamento ocorre durante a busca local', async () => {
+    const externalAbort = new AbortController();
+    cacheGet.mockResolvedValue(null);
+    findInS3.mockResolvedValue({ arquivos: null, _meta: { bucket: 'b', prefixes: [], cache: false } });
+    let localResolve;
+    findLocally.mockImplementation(() => new Promise((resolve) => { localResolve = resolve; }));
+
+    const searchPromise = findFileAndGetSignedUrl(
+      '2024/01/02',
+      'protocolo',
+      undefined,
+      undefined,
+      externalAbort.signal,
+    );
+    await new Promise((r) => setImmediate(r));
+    expect(findLocally).toHaveBeenCalled();
+    externalAbort.abort();
+    localResolve({
+      arquivos: [{ downloadUrl: '/download-local?file=/mnt/share/file.mp3', nomeParaDownload: 'file.mp3' }],
+      _meta: { servers: ['STORAGE'] },
+    });
+
+    const result = await searchPromise;
+
+    expect(result.arquivos).toBeNull();
+    expect(result.status).toEqual({ s3: 'nao_encontrado', local: 'cancelado', cancelado: true });
+    expect(cacheSet).not.toHaveBeenCalled();
+  });
+
+  it('mantem tempo limite excedido quando o cancelamento externo chega apos o timeout global', async () => {
+    vi.useFakeTimers();
+    try {
+      const externalAbort = new AbortController();
+      cacheGet.mockResolvedValue(null);
+      findInS3.mockResolvedValue({ arquivos: null, _meta: { bucket: 'b', prefixes: [], cache: false } });
+
+      let localResolve;
+      findLocally.mockImplementation(
+        (_dirPath, _targetName, _log, _signal) => new Promise((r) => { localResolve = r; }),
+      );
+
+      const searchPromise = findFileAndGetSignedUrl(
+        '2024/01/02',
+        'protocolo',
+        undefined,
+        undefined,
+        externalAbort.signal,
+      );
+
+      await null;
+      await null;
+      await null;
+
+      vi.advanceTimersByTime(10_000_000);
+      externalAbort.abort();
+      localResolve({ arquivos: null, _meta: { servers: [] } });
+
+      const result = await searchPromise;
+
+      expect(result.arquivos).toBeNull();
+      expect(result.status.local).toBe('erro: tempo limite excedido');
+      expect(result.status.cancelado).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

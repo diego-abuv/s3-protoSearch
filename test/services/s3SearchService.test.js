@@ -114,6 +114,14 @@ describe('generatePrefixes', () => {
 
       expect(result.filter((p) => p === 'audio/2025/1/1/')).toHaveLength(1);
     });
+
+    it('com AWS_PREFIX_ROOTS vazio, busca apenas na raiz do bucket', () => {
+      process.env.AWS_PREFIX_ROOTS = '';
+
+      const result = generatePrefixes('2025', '1', '1');
+
+      expect(result).toEqual(['2025/1/1/', '2025/1/01/', '2025/01/01/', '2025/01/1/']);
+    });
   });
 });
 
@@ -233,5 +241,117 @@ describe('findFileAndGetSignedUrl', () => {
     expect(result.arquivos).toHaveLength(1);
     expect(mockSend).toHaveBeenCalled();
     expect(cacheSet).toHaveBeenCalled();
+  });
+
+  it('retorna null quando a resposta do S3 nao traz Contents', async () => {
+    cacheGet.mockResolvedValue(null);
+    mockSend.mockResolvedValue({});
+
+    const result = await findFileAndGetSignedUrl('2024/01/02', '0336637208');
+
+    expect(result.arquivos).toBeNull();
+    expect(result._meta.cache).toBe(false);
+    expect(result._meta.prefixes).toHaveLength(4);
+  });
+
+  it('reutiliza listagem de prefixo em cache sem chamar o S3', async () => {
+    cacheGet.mockImplementation(async (key) => {
+      if (key === 's3-list:2024/01/02/') return [{ Key: '2024/01/02/0336637208_audio.wav' }];
+      if (key.startsWith('s3-list:')) return [];
+      return null;
+    });
+
+    const result = await findFileAndGetSignedUrl('2024/01/02', '0336637208');
+
+    expect(result.arquivos).toHaveLength(1);
+    expect(result.arquivos[0].nomeParaDownload).toBe('0336637208_audio.wav');
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('reutiliza cache no formato objeto sem prefixos salvos', async () => {
+    cacheGet.mockResolvedValue({
+      arquivos: [{ downloadUrl: '/download-s3?key=cached.mp3', nomeParaDownload: 'cached.mp3' }],
+    });
+
+    const result = await findFileAndGetSignedUrl('2024/01/02', 'protocolo');
+
+    expect(result.arquivos).toHaveLength(1);
+    expect(result._meta).toEqual({ bucket: 'bc-audios', prefixes: [], cache: true });
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('segue a paginacao com ContinuationToken ate encontrar o arquivo', async () => {
+    cacheGet.mockResolvedValue(null);
+    mockSend.mockImplementation((command) => {
+      const { Prefix, ContinuationToken } = command.input;
+      if (Prefix === '2024/01/02/' && !ContinuationToken) {
+        return Promise.resolve({
+          Contents: [{ Key: '2024/01/02/outro_arquivo.wav' }],
+          IsTruncated: true,
+          NextContinuationToken: 'token-pagina-2',
+        });
+      }
+      if (Prefix === '2024/01/02/' && ContinuationToken === 'token-pagina-2') {
+        return Promise.resolve({ Contents: [{ Key: '2024/01/02/0336637208_audio.wav' }] });
+      }
+      return Promise.resolve({ Contents: [] });
+    });
+
+    const result = await findFileAndGetSignedUrl('2024/01/02', '0336637208');
+
+    expect(result.arquivos).toHaveLength(1);
+    expect(result.arquivos[0].nomeParaDownload).toBe('0336637208_audio.wav');
+    const tokensUsados = mockSend.mock.calls.map(([command]) => command.input.ContinuationToken);
+    expect(tokensUsados).toContain('token-pagina-2');
+  });
+
+  it('para de paginar os demais prefixos apos encontrar o arquivo em outro', async () => {
+    cacheGet.mockResolvedValue(null);
+    mockSend.mockImplementation((command) => {
+      const { Prefix } = command.input;
+      if (Prefix === '2024/1/2/') {
+        return Promise.resolve({ Contents: [{ Key: '2024/1/2/0336637208_audio.wav' }] });
+      }
+      // Primeira pagina truncada que so resolve depois do match: a busca nao deve
+      // pedir a pagina seguinte dos prefixos restantes.
+      return new Promise((resolve) =>
+        setTimeout(
+          () =>
+            resolve({
+              Contents: [{ Key: `${Prefix}outro_arquivo.wav` }],
+              IsTruncated: true,
+              NextContinuationToken: 'token-que-nao-deve-ser-usado',
+            }),
+          20,
+        ),
+      );
+    });
+
+    const result = await findFileAndGetSignedUrl('2024/01/02', '0336637208');
+
+    expect(result.arquivos).toHaveLength(1);
+    expect(result.arquivos[0].nomeParaDownload).toBe('0336637208_audio.wav');
+    expect(mockSend).toHaveBeenCalledTimes(4);
+    const tokensUsados = mockSend.mock.calls.map(([command]) => command.input.ContinuationToken);
+    expect(tokensUsados).not.toContain('token-que-nao-deve-ser-usado');
+  });
+
+  it('usa bucket vazio quando AWS_BUCKET_NAME nao esta configurado', async () => {
+    const bucketOriginal = process.env.AWS_BUCKET_NAME;
+    process.env.AWS_BUCKET_NAME = '';
+    vi.resetModules();
+    try {
+      const mod = await import('../../src/services/s3SearchService.js');
+      cacheGet.mockResolvedValue([{ downloadUrl: '/download-s3?key=cached.mp3', nomeParaDownload: 'cached.mp3' }]);
+
+      const result = await mod.findFileAndGetSignedUrl('2024/01/02', 'protocolo');
+
+      expect(result._meta.bucket).toBe('');
+      expect(result._meta.cache).toBe(true);
+    } finally {
+      if (bucketOriginal === undefined) delete process.env.AWS_BUCKET_NAME;
+      else process.env.AWS_BUCKET_NAME = bucketOriginal;
+      vi.resetModules();
+    }
   });
 });
