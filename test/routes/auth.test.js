@@ -257,6 +257,14 @@ describe('Auth Routes', () => {
       const res = await request(app).post('/login').send({ username: 'legacyuser', password: 'pass' });
       expect(res.status).toBe(200);
     });
+
+    it('retorna 400 sem consultar o banco para username invalido', async () => {
+      const res = await request(app).post('/login').send({ username: 'ab', password: 'Abcd1234@xyz' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('credenciais inválidas');
+      expect(sqlite.get).not.toHaveBeenCalled();
+      expect(sqlite.logAudit).not.toHaveBeenCalled();
+    });
   });
 
   describe('POST /refresh', () => {

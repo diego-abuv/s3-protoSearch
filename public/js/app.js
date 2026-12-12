@@ -1,4 +1,3 @@
-// app.js — Bootstrap: checa sessão e inicializa a página protegida
 (async () => {
   const user = await Auth.checkSession();
   if (!user) {

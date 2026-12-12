@@ -1,18 +1,62 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
-import rateLimit from 'express-rate-limit';
+import { createRateLimiter } from '../utils/rateLimit.js';
 import { authMiddleware, adminMiddleware } from '../middleware/auth.js';
 import { all, get, run, save, logAudit } from '../db/sqlite.js';
 import { validatePassword, validateUsername, validateRole, sanitizeInput } from '../utils/validation.js';
 import { createContextLogger } from '../utils/logger.js';
 
-const adminLimiter = rateLimit({
-  windowMs: 60 * 1000,
+const adminLimiter = createRateLimiter({
   max: 300,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Muitas requisições. Tente novamente.' },
+  message: 'Muitas requisições. Tente novamente.',
 });
+
+const SEARCH_RESULT_EXPR = `(CASE
+  WHEN details LIKE '%cancelado=1%' THEN 'cancelado'
+  WHEN details LIKE 'encontrados=%' AND CAST(SUBSTR(details, 13, INSTR(SUBSTR(details, 13), ',') - 1) AS INTEGER) > 0 THEN 'encontrado'
+  WHEN details LIKE '%interrompida=true%' THEN 'erro'
+  WHEN details LIKE 'encontrados=%' THEN 'nao_encontrado'
+  WHEN details LIKE 'erro=%' THEN 'erro'
+  ELSE 'outro'
+END)`;
+
+// Filtros compartilhados pela listagem e pela exportacao da auditoria.
+function buildAuditFilter(query) {
+  let whereClause = '';
+  const params = [];
+
+  if (query.user) {
+    whereClause += ' AND username = ?';
+    params.push(query.user);
+  }
+  if (query.action) {
+    whereClause += ' AND action = ?';
+    params.push(query.action);
+  }
+  if (query.from) {
+    whereClause += ' AND date(created_at) >= ?';
+    params.push(query.from);
+  }
+  if (query.to) {
+    whereClause += ' AND date(created_at) <= ?';
+    params.push(query.to);
+  }
+  if (query.resultado && query.action === 'search') {
+    whereClause += ` AND ${SEARCH_RESULT_EXPR} = ?`;
+    params.push(query.resultado);
+  }
+
+  return { whereClause, params };
+}
+
+// Campos que comecam com = + - @ (ou tab/CR) sao interpretados como formula
+// pelo Excel na maquina do auditor. O apostrofo inicial neutraliza a
+// formula sem mudar o texto visivel.
+function escapeCsvField(value) {
+  let str = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
+  return `"${str.replace(/"/g, '""')}"`;
+}
 
 export function createAdminRoutes() {
   const router = express.Router();
@@ -91,7 +135,7 @@ export function createAdminRoutes() {
     const user = get('SELECT * FROM users WHERE id = ?', [req.params.id]);
     if (!user) return res.status(404).json({ error: 'Usuário não encontrado' });
 
-    // N8: o admin nao pode rebaixar o proprio perfil (lockout de admin).
+    // O admin nao pode rebaixar o proprio perfil (lockout de admin).
     if (role && String(req.user.id) === String(req.params.id) && role !== user.role) {
       return res.status(403).json({ error: 'Você não pode alterar o próprio perfil.' });
     }
@@ -107,7 +151,7 @@ export function createAdminRoutes() {
       const sanitized = sanitizeInput(username);
       const userError = validateUsername(sanitized);
       if (userError) return res.status(400).json({ error: userError });
-      // N9: sem essa checagem, username duplicado estourava UNIQUE constraint
+      // Sem essa checagem, username duplicado estourava UNIQUE constraint
       // e dava 500 sem tratamento (o POST ja checava).
       const clash = get('SELECT id FROM users WHERE username = ? AND id != ?', [sanitized, req.params.id]);
       if (clash && String(clash.id) !== String(req.params.id)) {
@@ -137,7 +181,7 @@ export function createAdminRoutes() {
         }
         throw err;
       }
-      // 3.7: ao trocar senha ou perfil, as sessoes abertas continuavam
+      // Ao trocar senha ou perfil, as sessoes abertas continuavam
       // validas. Revoga os refresh tokens do usuario afetado. So quando o
       // perfil realmente muda: o painel sempre envia role, e revogar sem
       // mudanca deslogava o usuario a cada edicao de nome.
@@ -273,38 +317,7 @@ export function createAdminRoutes() {
     const limit = Math.min(parseInt(req.query.limit) || 50, 200);
     const offset = parseInt(req.query.offset) || 0;
 
-    let whereClause = '';
-    const params = [];
-
-    if (req.query.user) {
-      whereClause += ' AND username = ?';
-      params.push(req.query.user);
-    }
-    if (req.query.action) {
-      whereClause += ' AND action = ?';
-      params.push(req.query.action);
-    }
-    if (req.query.from) {
-      whereClause += ' AND date(created_at) >= ?';
-      params.push(req.query.from);
-    }
-    if (req.query.to) {
-      whereClause += ' AND date(created_at) <= ?';
-      params.push(req.query.to);
-    }
-
-    if (req.query.resultado && req.query.action === 'search') {
-      const resultExpr = `(CASE
-        WHEN details LIKE '%cancelado=1%' THEN 'cancelado'
-        WHEN details LIKE 'encontrados=%' AND CAST(SUBSTR(details, 13, INSTR(SUBSTR(details, 13), ',') - 1) AS INTEGER) > 0 THEN 'encontrado'
-        WHEN details LIKE '%interrompida=true%' THEN 'erro'
-        WHEN details LIKE 'encontrados=%' THEN 'nao_encontrado'
-        WHEN details LIKE 'erro=%' THEN 'erro'
-        ELSE 'outro'
-      END)`;
-      whereClause += ` AND ${resultExpr} = ?`;
-      params.push(req.query.resultado);
-    }
+    const { whereClause, params } = buildAuditFilter(req.query);
 
     const logs = all(`SELECT * FROM audit_log WHERE 1=1 ${whereClause} ORDER BY created_at DESC LIMIT ? OFFSET ?`, [
       ...params,
@@ -316,53 +329,13 @@ export function createAdminRoutes() {
   });
 
   router.get('/admin/audit/export', authMiddleware, adminMiddleware, (req, res) => {
-    let whereClause = '';
-    const params = [];
-
-    if (req.query.user) {
-      whereClause += ' AND username = ?';
-      params.push(req.query.user);
-    }
-    if (req.query.action) {
-      whereClause += ' AND action = ?';
-      params.push(req.query.action);
-    }
-    if (req.query.from) {
-      whereClause += ' AND date(created_at) >= ?';
-      params.push(req.query.from);
-    }
-    if (req.query.to) {
-      whereClause += ' AND date(created_at) <= ?';
-      params.push(req.query.to);
-    }
-
-    if (req.query.resultado && req.query.action === 'search') {
-      const resultExpr = `(CASE
-        WHEN details LIKE '%cancelado=1%' THEN 'cancelado'
-        WHEN details LIKE 'encontrados=%' AND CAST(SUBSTR(details, 13, INSTR(SUBSTR(details, 13), ',') - 1) AS INTEGER) > 0 THEN 'encontrado'
-        WHEN details LIKE '%interrompida=true%' THEN 'erro'
-        WHEN details LIKE 'encontrados=%' THEN 'nao_encontrado'
-        WHEN details LIKE 'erro=%' THEN 'erro'
-        ELSE 'outro'
-      END)`;
-      whereClause += ` AND ${resultExpr} = ?`;
-      params.push(req.query.resultado);
-    }
+    const { whereClause, params } = buildAuditFilter(req.query);
 
     const logs = all(`SELECT * FROM audit_log WHERE 1=1 ${whereClause} ORDER BY created_at DESC LIMIT 10000`, params);
 
     const header = 'id,user_id,username,action,target,details,ip,created_at';
-    // 3.4: campos que comecam com = + - @ (ou tab/CR) sao interpretados como
-    // formula pelo Excel na maquina do auditor. O apóstrofo inicial
-    // neutraliza a formula sem mudar o texto visivel.
     const rows = logs.map((l) =>
-      [l.id, l.user_id, l.username, l.action, l.target, l.details, l.ip, l.created_at]
-        .map((v) => {
-          let str = String(v ?? '');
-          if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
-          return `"${str.replace(/"/g, '""')}"`;
-        })
-        .join(','),
+      [l.id, l.user_id, l.username, l.action, l.target, l.details, l.ip, l.created_at].map(escapeCsvField).join(','),
     );
 
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
