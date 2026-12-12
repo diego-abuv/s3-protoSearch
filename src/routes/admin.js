@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import rateLimit from 'express-rate-limit';
 import { authMiddleware, adminMiddleware } from '../middleware/auth.js';
 import { all, get, run, save, logAudit } from '../db/sqlite.js';
-import { validatePassword, validateUsername, sanitizeInput } from '../utils/validation.js';
+import { validatePassword, validateUsername, validateRole, sanitizeInput } from '../utils/validation.js';
 import { createContextLogger } from '../utils/logger.js';
 
 const adminLimiter = rateLimit({
@@ -57,6 +57,8 @@ export function createAdminRoutes() {
     if (passwordError) {
       return res.status(400).json({ error: passwordError });
     }
+    const roleError = validateRole(role || 'user');
+    if (roleError) return res.status(400).json({ error: roleError });
     const existing = get('SELECT id FROM users WHERE username = ?', [username]);
     if (existing) {
       return res.status(409).json({ error: 'usuário já existe' });
@@ -89,6 +91,15 @@ export function createAdminRoutes() {
     const user = get('SELECT * FROM users WHERE id = ?', [req.params.id]);
     if (!user) return res.status(404).json({ error: 'Usuário não encontrado' });
 
+    // N8: o admin nao pode rebaixar o proprio perfil (lockout de admin).
+    if (role && String(req.user.id) === String(req.params.id) && role !== user.role) {
+      return res.status(403).json({ error: 'Você não pode alterar o próprio perfil.' });
+    }
+    if (role) {
+      const roleError = validateRole(role);
+      if (roleError) return res.status(400).json({ error: roleError });
+    }
+
     const updates = [];
     const params = [];
 
@@ -96,6 +107,12 @@ export function createAdminRoutes() {
       const sanitized = sanitizeInput(username);
       const userError = validateUsername(sanitized);
       if (userError) return res.status(400).json({ error: userError });
+      // N9: sem essa checagem, username duplicado estourava UNIQUE constraint
+      // e dava 500 sem tratamento (o POST ja checava).
+      const clash = get('SELECT id FROM users WHERE username = ? AND id != ?', [sanitized, req.params.id]);
+      if (clash && String(clash.id) !== String(req.params.id)) {
+        return res.status(409).json({ error: 'usuário já existe' });
+      }
       updates.push('username = ?');
       params.push(sanitized);
     }
@@ -112,7 +129,21 @@ export function createAdminRoutes() {
 
     if (updates.length > 0) {
       params.push(req.params.id);
-      run(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, params);
+      try {
+        run(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, params);
+      } catch (err) {
+        if (String(err.message || '').includes('UNIQUE constraint')) {
+          return res.status(409).json({ error: 'usuário já existe' });
+        }
+        throw err;
+      }
+      // 3.7: ao trocar senha ou perfil, as sessoes abertas continuavam
+      // validas. Revoga os refresh tokens do usuario afetado. So quando o
+      // perfil realmente muda: o painel sempre envia role, e revogar sem
+      // mudanca deslogava o usuario a cada edicao de nome.
+      if (password || (role && role !== user.role)) {
+        run('DELETE FROM refresh_tokens WHERE user_id = ?', [req.params.id]);
+      }
       save();
     }
 
@@ -136,6 +167,9 @@ export function createAdminRoutes() {
     if (!user) {
       return res.status(404).json({ error: 'Usuário não encontrado' });
     }
+    if (String(req.user.id) === String(req.params.id)) {
+      return res.status(403).json({ error: 'Você não pode excluir o próprio usuário.' });
+    }
     run('DELETE FROM users WHERE id = ?', [req.params.id]);
     run('DELETE FROM refresh_tokens WHERE user_id = ?', [req.params.id]);
     save();
@@ -157,6 +191,9 @@ export function createAdminRoutes() {
   router.patch('/admin/users/:id/block', authMiddleware, adminMiddleware, (req, res) => {
     const user = get('SELECT id, username, blocked FROM users WHERE id = ?', [req.params.id]);
     if (!user) return res.status(404).json({ error: 'Usuário não encontrado' });
+    if (String(req.user.id) === String(req.params.id)) {
+      return res.status(403).json({ error: 'Você não pode bloquear o próprio usuário.' });
+    }
 
     const newBlocked = user.blocked ? 0 : 1;
     run('UPDATE users SET blocked = ? WHERE id = ?', [newBlocked, String(req.params.id)]);
@@ -315,9 +352,16 @@ export function createAdminRoutes() {
     const logs = all(`SELECT * FROM audit_log WHERE 1=1 ${whereClause} ORDER BY created_at DESC LIMIT 10000`, params);
 
     const header = 'id,user_id,username,action,target,details,ip,created_at';
+    // 3.4: campos que comecam com = + - @ (ou tab/CR) sao interpretados como
+    // formula pelo Excel na maquina do auditor. O apóstrofo inicial
+    // neutraliza a formula sem mudar o texto visivel.
     const rows = logs.map((l) =>
       [l.id, l.user_id, l.username, l.action, l.target, l.details, l.ip, l.created_at]
-        .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
+        .map((v) => {
+          let str = String(v ?? '');
+          if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
+          return `"${str.replace(/"/g, '""')}"`;
+        })
         .join(','),
     );
 

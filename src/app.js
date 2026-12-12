@@ -38,11 +38,15 @@ export async function createApp(searchableService, searchOptions) {
 
   await initDatabase();
 
-  app.use(
-    '/api-docs',
-    swaggerUi.serve,
-    swaggerUi.setup(swaggerSpec, { customCss: '.swagger-ui .topbar { display: none }' }),
-  );
+  // 4.4: a documentacao da API era publica para quem esta na rede e mostra
+  // todas as rotas. Em producao ela fica desabilitada (NODE_ENV=production).
+  if (process.env.NODE_ENV !== 'production') {
+    app.use(
+      '/api-docs',
+      swaggerUi.serve,
+      swaggerUi.setup(swaggerSpec, { customCss: '.swagger-ui .topbar { display: none }' }),
+    );
+  }
 
   app.use(express.static(path.resolve(__dirname, '..', 'public')));
 

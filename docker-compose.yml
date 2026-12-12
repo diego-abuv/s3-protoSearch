@@ -3,6 +3,8 @@ services:
     image: redis:7-alpine
     container_name: s3-redis
     restart: always
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - redis_data:/data
     healthcheck:
@@ -23,7 +25,20 @@ services:
     env_file:
       - .env
     environment:
+      - NODE_ENV=production
       - REDIS_URL=redis://redis:6379
+    # N11: menos privilegios. O app escuta na porta 80 como usuario node,
+    # por isso mantem so CAP_NET_BIND_SERVICE. read_only: o app so escreve
+    # no volume /db (e em /tmp).
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - /sharepoint:/sharepoint:ro
       - /db:/db

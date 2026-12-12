@@ -44,7 +44,7 @@ vi.mock('../../src/utils/logger.js', () => ({
 import { createApp } from '../../src/app.js';
 
 function makeAdminToken() {
-  return jwt.sign({ id: 1, username: 'adminuser', role: 'admin' }, process.env.JWT_SECRET, { expiresIn: '15m' });
+  return jwt.sign({ id: 99, username: 'adminuser', role: 'admin' }, process.env.JWT_SECRET, { expiresIn: '15m' });
 }
 
 function makeUserToken() {
@@ -181,6 +181,14 @@ describe('Admin Routes', () => {
         expect.arrayContaining(['newadmin']),
       );
     });
+    it('retorna 400 para role invalida', async () => {
+      const res = await request(app)
+        .post('/admin/users')
+        .set('Authorization', `Bearer ${makeAdminToken()}`)
+        .send({ username: 'validuser', password: 'Abcd1234@xyz', role: 'superuser' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('Perfil inválido');
+    });
   });
 
   describe('PATCH /admin/users/:id', () => {
@@ -215,6 +223,62 @@ describe('Admin Routes', () => {
       expect(res.status).toBe(200);
       expect(sqlite.run).toHaveBeenCalled();
     });
+
+    it('retorna 400 para role invalida', async () => {
+      sqlite.get.mockReturnValueOnce({ token_hash: 'active-session-hash' }).mockReturnValue({ id: 1, username: 'oldname', role: 'user' });
+      const res = await request(app)
+        .patch('/admin/users/1')
+        .set('Authorization', `Bearer ${makeAdminToken()}`)
+        .send({ role: 'superuser' });
+      expect(res.status).toBe(400);
+    });
+
+    it('revoga sessoes ao trocar senha ou perfil', async () => {
+      sqlite.get.mockReturnValueOnce({ token_hash: 'active-session-hash' }).mockReturnValue({ id: 1, username: 'oldname', role: 'user' });
+      const res = await request(app)
+        .patch('/admin/users/1')
+        .set('Authorization', `Bearer ${makeAdminToken()}`)
+        .send({ role: 'admin' });
+      expect(res.status).toBe(200);
+      expect(sqlite.run).toHaveBeenCalledWith(
+        expect.stringContaining('DELETE FROM refresh_tokens'),
+        ['1'],
+      );
+    });
+
+    it('nao revoga sessoes quando o perfil nao muda', async () => {
+      sqlite.get.mockReturnValueOnce({ token_hash: 'active-session-hash' }).mockReturnValue({ id: 1, username: 'oldname', role: 'user' });
+      const res = await request(app)
+        .patch('/admin/users/1')
+        .set('Authorization', `Bearer ${makeAdminToken()}`)
+        .send({ username: 'newname', role: 'user' });
+      expect(res.status).toBe(200);
+      expect(sqlite.run).not.toHaveBeenCalledWith(
+        expect.stringContaining('DELETE FROM refresh_tokens'),
+        expect.anything(),
+      );
+    });
+
+    it('retorna 409 para username duplicado', async () => {
+      sqlite.get
+        .mockReturnValueOnce({ token_hash: 'active-session-hash' })
+        .mockReturnValueOnce({ id: 1, username: 'oldname', role: 'user' })
+        .mockReturnValue({ id: 2 });
+      const res = await request(app)
+        .patch('/admin/users/1')
+        .set('Authorization', `Bearer ${makeAdminToken()}`)
+        .send({ username: 'outro' });
+      expect(res.status).toBe(409);
+    });
+
+    it('retorna 403 ao tentar mudar o proprio perfil', async () => {
+      sqlite.get.mockReturnValueOnce({ token_hash: 'active-session-hash' }).mockReturnValue({ id: 99, username: 'adminuser', role: 'admin' });
+      const res = await request(app)
+        .patch('/admin/users/99')
+        .set('Authorization', `Bearer ${makeAdminToken()}`)
+        .send({ role: 'user' });
+      expect(res.status).toBe(403);
+    });
   });
 
   describe('DELETE /admin/users/:id', () => {
@@ -232,6 +296,12 @@ describe('Admin Routes', () => {
       sqlite.get.mockReturnValueOnce({ token_hash: 'active-session-hash' }).mockReturnValue(undefined);
       const res = await request(app).delete('/admin/users/999').set('Authorization', `Bearer ${makeAdminToken()}`);
       expect(res.status).toBe(404);
+    });
+
+    it('retorna 403 ao tentar excluir o proprio usuario', async () => {
+      sqlite.get.mockReturnValueOnce({ token_hash: 'active-session-hash' }).mockReturnValue({ id: 99, username: 'adminuser', role: 'admin' });
+      const res = await request(app).delete('/admin/users/99').set('Authorization', `Bearer ${makeAdminToken()}`);
+      expect(res.status).toBe(403);
     });
 
     it('retorna 200 na exclusao bem-sucedida', async () => {
@@ -379,6 +449,12 @@ describe('Admin Routes', () => {
       sqlite.get.mockReturnValueOnce({ token_hash: 'active-session-hash' }).mockReturnValue(undefined);
       const res = await request(app).patch('/admin/users/999/block').set('Authorization', `Bearer ${makeAdminToken()}`);
       expect(res.status).toBe(404);
+    });
+
+    it('retorna 403 ao tentar bloquear o proprio usuario', async () => {
+      sqlite.get.mockReturnValueOnce({ token_hash: 'active-session-hash' }).mockReturnValue({ id: 99, username: 'adminuser', blocked: 0 });
+      const res = await request(app).patch('/admin/users/99/block').set('Authorization', `Bearer ${makeAdminToken()}`);
+      expect(res.status).toBe(403);
     });
 
     it('bloqueia usuario (blocked 0 -> 1)', async () => {
@@ -658,6 +734,17 @@ describe('Admin Routes', () => {
       const res = await request(app).get('/admin/audit/export').set('Authorization', `Bearer ${makeAdminToken()}`);
       expect(res.status).toBe(200);
       expect(res.headers['content-type']).toContain('text/csv');
+    });
+
+    it('neutraliza formulas no inicio dos campos', async () => {
+      sqlite.all.mockReturnValue([
+        { id: 1, user_id: 1, username: 'u', action: 'search', target: '=cmd', details: '=2+5', ip: '1.2.3.4', created_at: '2026-01-01' },
+      ]);
+      const res = await request(app).get('/admin/audit/export').set('Authorization', `Bearer ${makeAdminToken()}`);
+      expect(res.status).toBe(200);
+      expect(res.text).toContain(`"'=cmd"`);
+      expect(res.text).toContain(`"'=2+5"`);
+      expect(res.text).not.toContain(',"=cmd"');
     });
 
     it('retorna CSV com cabecalho correto', async () => {

@@ -5,6 +5,8 @@ vi.mock('fs', () => {
     existsSync: vi.fn(() => false),
     readFileSync: vi.fn(),
     writeFileSync: vi.fn(),
+    renameSync: vi.fn(),
+    rmSync: vi.fn(),
     mkdirSync: vi.fn(),
   };
   return { ...mockFs, default: mockFs };
@@ -109,6 +111,14 @@ describe('com initDatabase', () => {
     expect(() => all('SELECT * FROM users')).not.toThrow();
     const row = get('SELECT username FROM users WHERE username = ?', ["malicious'; DROP TABLE users; --"]);
     expect(row).toBeDefined();
+  });
+
+  it('save() grava em arquivo temporario e renomeia (escrita atomica)', async () => {
+    const fsMock = await import('fs');
+    vi.clearAllMocks();
+    save();
+    expect(fsMock.writeFileSync).toHaveBeenCalledWith('/db/app.db.tmp', expect.any(Buffer));
+    expect(fsMock.renameSync).toHaveBeenCalledWith('/db/app.db.tmp', '/db/app.db');
   });
 
   it('all() propaga erro em SQL invalido', () => {

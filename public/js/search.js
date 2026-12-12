@@ -193,13 +193,19 @@ form.addEventListener('submit', async (event) => {
       const card = document.getElementById('tmpl-error-card').content.cloneNode(true);
 
       let statusData = null;
+      let errorMessage = null;
       try {
-        statusData = JSON.parse(raw).status;
+        const parsed = JSON.parse(raw);
+        statusData = parsed.status;
+        errorMessage = parsed.error;
       } catch {
         /* ignore */
       }
 
-      if (response.status === 404) {
+      if (response.status === 400 && errorMessage) {
+        card.querySelector('.fs-6').textContent = 'Busca inválida';
+        card.querySelector('.text-secondary.small').textContent = errorMessage;
+      } else if (response.status === 404) {
         if (hasNetworkError(statusData)) {
           card.querySelector('.fs-6').textContent = 'Resultado não confiável';
           card.querySelector('.text-secondary.small').textContent =
@@ -230,11 +236,11 @@ form.addEventListener('submit', async (event) => {
       const card = document.getElementById('tmpl-error-card').content.cloneNode(true);
       card.querySelector('.fs-6').textContent = 'Resposta inesperada do servidor';
       card.querySelector('.text-secondary.small').textContent =
-        `${parseErr.name}: ${escapeHtml(parseErr.message)} (status ${response.status})`;
+        `${parseErr.name}: ${parseErr.message} (status ${response.status})`;
 
       const pre = card.querySelector('pre');
       if (pre) {
-        pre.textContent = escapeHtml(raw.slice(0, 1000));
+        pre.textContent = raw.slice(0, 1000);
       } else {
         card.querySelector('p').remove();
       }

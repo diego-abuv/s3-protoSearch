@@ -74,7 +74,7 @@ function buildStep(fonte, status) {
 function buildDownloadButton(arquivo) {
   const tmpl = document.getElementById('tmpl-download-btn').content.cloneNode(true);
   const a = tmpl.querySelector('a');
-  a.textContent += escapeHtml(arquivo.nomeParaDownload);
+  a.textContent += arquivo.nomeParaDownload;
 
   a.href = arquivo.downloadUrl;
   a.addEventListener('click', async (e) => {

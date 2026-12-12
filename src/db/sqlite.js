@@ -80,8 +80,17 @@ export function save() {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     const data = db.export();
     const buffer = Buffer.from(data);
-    fs.writeFileSync(DB_PATH, buffer);
+    // Escrita atomica: grava num arquivo temporario e renomeia. Sem isso,
+    // uma queda durante a escrita podia corromper o app.db inteiro.
+    const tmpPath = `${DB_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, buffer);
+    fs.renameSync(tmpPath, DB_PATH);
   } catch (err) {
+    try {
+      fs.rmSync(`${DB_PATH}.tmp`, { force: true });
+    } catch {
+      /* limpeza do temporario falhou, nao critico */
+    }
     console.error('[DB] Falha ao salvar app.db:', err.message);
   }
 }
