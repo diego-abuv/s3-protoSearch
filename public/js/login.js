@@ -1,4 +1,3 @@
-// login.js — Lógica da página de login
 const redirectUrl = (() => {
   const r = new URLSearchParams(window.location.search).get('redirect') || '/';
   return r.startsWith('/') ? r : '/';

@@ -5,7 +5,8 @@ export const authPaths = {
     post: {
       tags: ['Autenticação'],
       summary: 'Registrar novo usuário',
-      description: 'Cria um novo usuário. Requer chave de admin no body.',
+      description:
+        'Cria o PRIMEIRO usuário (admin inicial). Requer chave de admin no body. Depois que existe ao menos um usuário, a rota retorna 403 e novos usuários são criados pelo admin no painel.',
       requestBody: {
         required: true,
         content: {

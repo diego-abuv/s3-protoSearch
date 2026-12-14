@@ -2,18 +2,18 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
-import rateLimit from 'express-rate-limit';
-import { logAudit, get, run, save } from '../db/sqlite.js';
+import { createRateLimiter } from '../utils/rateLimit.js';
+import { logAudit, get, all, run, save } from '../db/sqlite.js';
 import { createContextLogger } from '../utils/logger.js';
-import { validatePassword, validateUsername, sanitizeInput } from '../utils/validation.js';
+import { validatePassword, validateUsername, validateRole, sanitizeInput } from '../utils/validation.js';
 import { loginLimiter, authMiddleware } from '../middleware/auth.js';
 
-const ACCESS_EXPIRES = '15m';
+const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 const REFRESH_EXPIRES_HOURS = 2.5;
 
 function generateAccessToken(user) {
   return jwt.sign({ id: user.id, username: user.username, role: user.role }, process.env.JWT_SECRET, {
-    expiresIn: ACCESS_EXPIRES,
+    expiresIn: ACCESS_TOKEN_TTL_SECONDS,
   });
 }
 
@@ -40,10 +40,18 @@ function revokeRefreshToken(raw) {
 export function createAuthRoutes() {
   const router = Router();
 
-  const registerLimiter = rateLimit({
-    windowMs: 60 * 1000,
+  const refreshLimiter = createRateLimiter({
+    max: 10,
+    standardHeaders: false,
+    legacyHeaders: true,
+    message: 'Muitas tentativas de renovacao. Tente novamente daqui um minuto.',
+  });
+
+  const registerLimiter = createRateLimiter({
     max: 3,
-    message: { error: 'Muitas tentativas de registro. Tente novamente daqui um minuto.' },
+    standardHeaders: false,
+    legacyHeaders: true,
+    message: 'Muitas tentativas de registro. Tente novamente daqui um minuto.',
   });
 
   router.post('/register', registerLimiter, (req, res) => {
@@ -65,18 +73,39 @@ export function createAuthRoutes() {
       return res.status(403).json({ error: 'chave de admin inválida' });
     }
 
+    // Role sem validacao permitia criar admin com qualquer texto.
+    const role = req.body.role || 'user';
+    const roleError = validateRole(role);
+    if (roleError) {
+      return res.status(400).json({ error: roleError });
+    }
+
+    // /register e o caminho para criar o PRIMEIRO admin. Depois que
+    // existe ao menos um usuario, ele fecha: novos usuarios sao criados
+    // pelo admin no painel. (Usa all() porque get() ja e usado abaixo para
+    // a checagem de usuario existente.)
+    const existingUsers = all('SELECT id FROM users LIMIT 1') || [];
+    if (existingUsers.length > 0) {
+      return res.status(403).json({ error: 'Registro desabilitado' });
+    }
+
     const existing = get('SELECT id FROM users WHERE username = ?', [username]);
     if (existing) {
       return res.status(409).json({ error: 'usuário já existe' });
     }
 
     const password_hash = bcrypt.hashSync(password, 10);
-    run('INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)', [
-      username,
-      password_hash,
-      req.body.role || 'user',
-    ]);
+    run('INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)', [username, password_hash, role]);
     save();
+
+    logAudit({
+      user_id: null,
+      username,
+      action: 'register',
+      target: username,
+      details: `role=${role}`,
+      ip: req.ip,
+    });
 
     createContextLogger({ username }).info('Novo usuário registrado');
     res.status(201).json({ message: 'usuário criado' });
@@ -142,22 +171,24 @@ export function createAuthRoutes() {
     });
 
     createContextLogger({ username: user.username }).info('Login realizado com sucesso');
-    res.json({ access_token: accessToken, expires_in: 900 });
+    res.json({ access_token: accessToken, expires_in: ACCESS_TOKEN_TTL_SECONDS });
   });
 
-  router.post('/refresh', (req, res) => {
+  router.post('/refresh', refreshLimiter, (req, res) => {
     const raw = req.cookies?.refresh_token;
     if (!raw) return res.status(401).json({ error: 'refresh token ausente' });
 
     const hash = crypto.createHash('sha256').update(raw).digest('hex');
     const stored = get(
-      `SELECT rt.*, u.username, u.role FROM refresh_tokens rt
+      `SELECT rt.*, u.username, u.role, u.blocked FROM refresh_tokens rt
        JOIN users u ON u.id = rt.user_id
        WHERE rt.token_hash = ? AND rt.revoked = 0 AND rt.expires_at > datetime('now')`,
       [hash],
     );
 
-    if (!stored) return res.status(401).json({ error: 'refresh token inválido ou expirado' });
+    // O bloqueio depende de apagar os tokens, mas um token emitido
+    // antes do bloqueio nao pode renovar mesmo que ainda exista.
+    if (!stored || stored.blocked) return res.status(401).json({ error: 'refresh token inválido ou expirado' });
 
     revokeRefreshToken(raw);
     const user = { id: stored.user_id, username: stored.username, role: stored.role };
@@ -172,7 +203,7 @@ export function createAuthRoutes() {
       maxAge: REFRESH_EXPIRES_HOURS * 60 * 60 * 1000,
     });
 
-    res.json({ access_token: accessToken, expires_in: 900 });
+    res.json({ access_token: accessToken, expires_in: ACCESS_TOKEN_TTL_SECONDS });
   });
 
   router.post('/logout', authMiddleware, (req, res) => {

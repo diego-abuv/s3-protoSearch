@@ -3,3 +3,8 @@ npm-debug.log
 .git
 .dockerfile
 docker-compose.yml
+.env
+.env.*
+*.md
+test
+assets

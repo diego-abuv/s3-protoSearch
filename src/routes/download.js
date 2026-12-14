@@ -1,10 +1,14 @@
 import { Router } from 'express';
 import path from 'path';
+import fs from 'node:fs';
+import { createRateLimiter } from '../utils/rateLimit.js';
+import { pipeline } from 'node:stream';
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import https from 'https';
 import { authMiddleware } from '../middleware/auth.js';
 import { createContextLogger } from '../utils/logger.js';
+import { logAudit } from '../db/sqlite.js';
 
 const s3Client = new S3Client({
   region: process.env.AWS_REGION,
@@ -24,8 +28,91 @@ const s3Client = new S3Client({
 const rawBucketName = process.env.AWS_BUCKET_NAME || '';
 const bucketName = rawBucketName.replace(/s3:\/\/|\//g, '');
 
+// Raizes candidatas do bucket (mesma normalizacao de s3SearchService.js).
+function getBucketRootPrefixes() {
+  const raw = process.env.AWS_PREFIX_ROOTS;
+  if (raw === undefined) return [''];
+  const roots = raw
+    .split(',')
+    .map((r) => (r || '').trim().replace(/^\/+|\/+$/g, ''))
+    .map((r) => (r ? `${r}/` : ''));
+  return roots.length > 0 ? [...new Set(roots)] : [''];
+}
+
+// /download-s3 so aceita chaves no formato <raiz>/AAAA/M/D/arquivo,
+// com a raiz em AWS_PREFIX_ROOTS. Sem isso, qualquer objeto do bucket que
+// a credencial alcanca podia ser baixado por qualquer usuario logado.
+export function isValidS3Key(key) {
+  if (typeof key !== 'string' || !key || key.includes('\\') || key.startsWith('/') || key.endsWith('/')) {
+    return false;
+  }
+  const segments = key.split('/');
+  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) return false;
+  return getBucketRootPrefixes().some((root) => {
+    const rootSegs = root ? root.replace(/\/$/, '').split('/') : [];
+    // Subpastas dentro do dia sao permitidas (ex: raiz/2024/01/02/14h/arquivo):
+    // a busca lista por prefixo e traz esses arquivos, entao o download
+    // precisa aceitar o que a busca devolve.
+    if (segments.length < rootSegs.length + 4) return false;
+    for (let i = 0; i < rootSegs.length; i++) {
+      if (segments[i] !== rootSegs[i]) return false;
+    }
+    const [year, month, day] = segments.slice(rootSegs.length, rootSegs.length + 3);
+    if (!/^\d{4}$/.test(year)) return false;
+    if (!/^\d{1,2}$/.test(month) || Number(month) < 1 || Number(month) > 12) return false;
+    if (!/^\d{1,2}$/.test(day) || Number(day) < 1 || Number(day) > 31) return false;
+    return true;
+  });
+}
+
+// Nome de arquivo seguro para o Content-Disposition (sem aspas/quebras
+// de linha, que permitiriam sair do quoted-string e injetar diretivas).
+function sanitizeDownloadFilename(nome) {
+  const base = path.basename(nome || '').replace(/["\r\n]/g, '');
+  return base || 'download';
+}
+
+// O filename= simples so aceita Latin-1 no setHeader; caracteres fora disso
+// fazem o setHeader lancar e o stream do S3 fica aberto. O nome completo
+// (UTF-8) vai no filename*=, o filename= recebe a versao ASCII.
+function asciiFilename(filename) {
+  return filename.replace(/[^\x20-\x7E]/g, '_');
+}
+
+function sanitizeContentType(contentType) {
+  return /^[\w.+-]+\/[\w.+-]+$/.test(contentType || '') ? contentType : 'application/octet-stream';
+}
+
+const REALPATH_TIMEOUT_MS = 5_000;
+
+function auditDownload(req, action, target, details) {
+  logAudit({
+    user_id: req.user.id,
+    username: req.user.username,
+    action,
+    target,
+    details,
+    ip: req.ip,
+  });
+}
+
+function isWithinBasePaths(candidate, basePaths) {
+  return basePaths.some((base) => {
+    const normalizedBase = base.replace(/[\\/]$/, '');
+    return candidate.startsWith(normalizedBase + path.sep) || candidate === normalizedBase;
+  });
+}
+
 export function createDownloadRoutes() {
   const router = Router();
+
+  // Downloads sem rate limit permitiam exfiltracao em massa ilimitada.
+  const downloadLimiter = createRateLimiter({
+    max: 30,
+    handler: (req, res) => {
+      res.status(429).send('Muitas requisicoes de download. Tente novamente em instantes.');
+    },
+  });
 
   const getAllBasePaths = () => {
     const paths = [];
@@ -40,7 +127,7 @@ export function createDownloadRoutes() {
     return paths;
   };
 
-  router.get('/download-local', authMiddleware, (req, res) => {
+  router.get('/download-local', downloadLimiter, authMiddleware, async (req, res) => {
     const rawPath = req.query.file;
     const ctxLog = createContextLogger({ username: req.user.username });
 
@@ -51,25 +138,68 @@ export function createDownloadRoutes() {
     const resolvedPath = path.resolve(rawPath);
 
     const validBasePaths = getAllBasePaths().map((p) => path.resolve(p.trim()));
-    const isPathValid = validBasePaths.some((base) => {
-      const normalizedBase = base.replace(/[\\/]$/, '');
-      return resolvedPath.startsWith(normalizedBase + path.sep) || resolvedPath === normalizedBase;
-    });
+    const isPathValid = isWithinBasePaths(resolvedPath, validBasePaths);
 
     if (!isPathValid) {
       ctxLog.warn(`Tentativa de path-traversal bloqueada: ${rawPath} -> ${resolvedPath}`);
+      auditDownload(req, 'download_denied', resolvedPath, 'origem=local');
       return res.status(403).send('Acesso negado.');
     }
 
-    res.download(resolvedPath);
+    // Path.resolve nao resolve symlinks. Um symlink dentro de um share
+    // apontando para fora permitiria baixar qualquer arquivo do container.
+    // Resolve o caminho real (e as bases) e compara de novo. Assincrono com
+    // timeout (mesmo padrao de localSearchService): em share CIFS travado, a
+    // versao sincrona bloquearia o servidor inteiro.
+    const realpathWithTimeout = (p) =>
+      Promise.race([
+        fs.promises.realpath(p),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })), REALPATH_TIMEOUT_MS),
+        ),
+      ]);
+    let realPath;
+    try {
+      realPath = await realpathWithTimeout(resolvedPath);
+    } catch (err) {
+      if (err.code === 'ETIMEDOUT') {
+        return res.status(503).send('Arquivo indisponivel no momento.');
+      }
+      return res.status(404).send('Arquivo nao encontrado.');
+    }
+    const realBasePaths = await Promise.all(
+      validBasePaths.map(async (base) => {
+        try {
+          return await realpathWithTimeout(base);
+        } catch {
+          return base;
+        }
+      }),
+    );
+    const isRealPathValid = isWithinBasePaths(realPath, realBasePaths);
+    if (!isRealPathValid) {
+      ctxLog.warn(`Tentativa de path-traversal via symlink bloqueada: ${rawPath} -> ${realPath}`);
+      auditDownload(req, 'download_denied', realPath, 'origem=local');
+      return res.status(403).send('Acesso negado.');
+    }
+
+    auditDownload(req, 'download', realPath, 'origem=local');
+    ctxLog.info(`Download local: ${realPath}`);
+    res.download(realPath);
   });
 
-  router.get('/download-s3', authMiddleware, async (req, res) => {
+  router.get('/download-s3', downloadLimiter, authMiddleware, async (req, res) => {
     const { key, nome } = req.query;
     const ctxLog = createContextLogger({ username: req.user.username });
 
     if (!key) {
       return res.status(400).send('Parâmetro "key" não especificado.');
+    }
+
+    if (!isValidS3Key(key)) {
+      ctxLog.warn(`Download S3 com chave invalida bloqueado: ${key}`);
+      auditDownload(req, 'download_denied', String(key), 'origem=s3');
+      return res.status(400).send('Chave inválida.');
     }
 
     try {
@@ -80,13 +210,24 @@ export function createDownloadRoutes() {
 
       const { Body, ContentType } = await s3Client.send(command);
 
-      const filename = nome || path.basename(key);
-      res.setHeader('Content-Type', ContentType || 'application/octet-stream');
-      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      const filename = sanitizeDownloadFilename(nome || path.basename(key));
+      res.setHeader('Content-Type', sanitizeContentType(ContentType));
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${asciiFilename(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      );
 
-      Body.pipe(res);
+      auditDownload(req, 'download', key, 'origem=s3');
+      ctxLog.info(`Download S3: ${key}`);
+      // pipeline (e nao Body.pipe) trata erros do fluxo de origem: sem ele,
+      // uma queda no meio do download podia chegar ao uncaughtException e
+      // derrubar o servidor, ou deixar o socket do S3 preso.
+      pipeline(Body, res, (err) => {
+        if (err) ctxLog.warn(`Download interrompido (key=${key}): ${err.message}`);
+      });
     } catch (err) {
       ctxLog.error(`Erro ao baixar do S3 (key=${key}): ${err.message}`);
+      auditDownload(req, 'download_error', key, `origem=s3, erro=${err.message}`);
       res.status(500).send('Erro ao baixar arquivo do S3.');
     }
   });

@@ -11,6 +11,8 @@
 
 Aplicação web containerizada para busca unificada de arquivos de áudio/documentos. Primeiro consulta um bucket S3; se houver falha ou arquivo não encontrado, faz fallback automático para diretório local.
 
+> Especificação do projeto: [`SCOPE.md`](SCOPE.md). Regras de desenvolvimento para agentes e humanos: [`AGENTS.md`](AGENTS.md).
+
 ---
 
 ## Screenshots
@@ -41,16 +43,17 @@ Aplicação web containerizada para busca unificada de arquivos de áudio/docume
 - **Busca unificada S3 → local**: Tenta o S3 primeiro; se falhar ou não encontrar, busca nos diretórios locais automaticamente.
 - **SSE streaming de progresso**: Backend emite eventos `progress`/`result` em tempo real via Server-Sent Events; frontend lê via `ReadableStream`.
 - **Streaming readdir (fast path)**: Usa `fs.opendir` + `dir.read()` em batches — lê o hour dir inteiro coletando todos os matches sem carregar todos os entries na memória (testado com 48K+ arquivos).
-- **URLs assinadas**: Links temporários de 1 hora sem expor credenciais AWS.
+- **Download proxiado**: Arquivos do S3 são baixados pela própria aplicação via `/download-s3`, com autenticação, rate limit e auditoria, sem expor credenciais AWS. URLs assinadas não são usadas.
 - **Fallback resiliente**: Falha de rede no S3 não quebra o fluxo — o fallback local é executado mesmo com erro.
 - **Autenticação JWT**: Login com access token em memória + refresh token em cookie httpOnly (rotação a cada uso).
 - **Painel administrativo**: CRUD de usuários, log de auditoria, estatísticas do sistema.
-- **Rate limiting**: Login (5/min), registro (3/min), busca (30/min) — proteção contra brute force.
+- **Rate limiting**: Login (5/min), registro (3/min), refresh (10/min), busca (30/min), downloads (30/min) e tentativas de API key — proteção contra brute force e extração em massa.
 - **Password policy**: Senha forte (12+ caracteres, maiúscula, minúscula, número, símbolo).
-- **Audit logging**: Todas as ações sensíveis registradas no SQLite com rotação de 90 dias.
+- **Audit logging**: Todas as ações sensíveis registradas no SQLite com rotação de 90 dias, incluindo downloads (sucesso, negado e erro), com filtros e exportação CSV no painel.
 - **HTTPS + HSTS**: Caddy sidecar com TLS, redirect automático e Strict-Transport-Security.
 - **CSP**: Content-Security-Policy bloqueia scripts inline e XSS.
 - **RBAC**: Roles `user` e `admin` — acesso a dados restrito por middleware.
+- **Registro fechado**: `/register` só cria o primeiro admin; depois disso, novos usuários são criados pelo painel. Swagger (`/api-docs`) desabilitado em produção.
 - **Interface glassmorphism**: Tema escuro (TRON) e claro, toggle com persistência em localStorage.
 - **Múltiplas estruturas de diretório**: Suporte a subpastas via configuração no `.env`.
 - **Componentes sem CDN**: Bootstrap servido localmente, zero dependência externa no frontend.
@@ -98,7 +101,7 @@ graph TD
             S3 -->|falha / não encontrou| LOCAL["Local Search<br/>opendir streaming<br/>+ findFiles depth 3"]
             LOCAL -->|encontrou| RJSON
             LOCAL -->|não encontrou| RJSON
-            S3 -->|URL assinada 1h| RJSON["Resposta JSON"]
+            S3 -->|downloadUrl /download-s3| RJSON["Resposta JSON"]
         end
 
         subgraph "Admin"
@@ -141,7 +144,7 @@ graph TD
 | Tecnologia | Função |
 |-----------|--------|
 | Node.js 22 + Express 5 | Servidor HTTP |
-| AWS SDK v3 (@aws-sdk/client-s3) | Cliente S3 com signed URLs |
+| AWS SDK v3 (@aws-sdk/client-s3) | Cliente S3 (listagem e download proxiado) |
 | Docker + docker-compose | Containerização |
 | Caddy 2 | Reverse proxy, TLS interno (self-signed), redirect HTTP→HTTPS |
 | Redis 7 + ioredis | Cache de listagens S3 (opcional, fallback silencioso) |
@@ -155,18 +158,21 @@ graph TD
 
 | Modo | Comando | Acesso |
 |------|---------|--------|
-| **HTTP** (dev/local) | `docker compose -f docker-compose.yml -f docker-compose.http.yml up -d` | `http://host:80` |
 | **HTTPS** (produção) | `docker compose -f docker-compose.yml -f docker-compose.https.yml up -d` | `https://dominio` |
 
 ```bash
-# HTTP — app exposta na porta 80
-docker compose -f docker-compose.yml -f docker-compose.http.yml up -d --build
-
 # HTTPS — Caddy na 80/443, app apenas na rede interna
 docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
 ```
 
-> ⚠️ **Antes do primeiro deploy HTTPS**: edite o `Caddyfile` e substitua `seu-dominio-aqui.com.br` pelo domínio real. O Caddy só aceita conexões TLS para domínios explicitamente listados.
+> O modo HTTP via Docker foi descontinuado: senhas e tokens trafegavam em texto claro e o `X-Forwarded-For` podia ser forjado, burlando o rate limit e falsificando o IP da auditoria.
+
+> ⚠️ **Antes do primeiro deploy HTTPS**: o `Caddyfile` do repositório atende apenas `localhost` com `tls internal`. Se os usuários acessam por IP ou DNS, edite o `Caddyfile` e troque `localhost` pelo endereço real. Para domínio público, remova o `tls internal` e deixe o Caddy emitir o certificado de CA pública.
+
+> **Certificado interno**: com `tls internal`, distribua o certificado raiz do Caddy às máquinas dos usuários — sem isso, eles se acostumam a ignorar o aviso do navegador e um certificado falso passaria despercebido. Exporte só o certificado (nunca a chave):
+> ```bash
+> docker compose -f docker-compose.yml -f docker-compose.https.yml cp caddy:/data/caddy/pki/authorities/local/root.crt ./caddy-root.crt
+> ```
 
 > Em modo HTTPS, apenas as portas 80 e 443 do Caddy ficam expostas.
 > A porta 80 da aplicação fica acessível apenas na rede interna do Docker (exposed, não publicada).
@@ -178,7 +184,7 @@ docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
 
 ```
 # Servidor
-NODE_ENV=busca-ligacoes
+NODE_ENV=production
 
 # Logs
 PUBLIC_HOST=seu-dns-ou-ip-publico
@@ -202,9 +208,9 @@ YEARS_Z2=2019,2020,2021
 SERVER_NAMES=192-168-0-254:AD-MBE,192-168-16-74:STORAGE
 
 # Segurança
-JWT_SECRET=minha-chave-super-secreta
-API_KEY=key-para-n8n
-ADMIN_KEY=chave-para-criar-usuarios
+JWT_SECRET=TROQUE-POR-UM-SEGREDO-LONGO-E-ALEATORIO-COM-PELO-MENOS-32-CARACTERES
+API_KEY=TROQUE-POR-UMA-CHAVE-LONGA-E-ALEATORIA-PARA-O-N8N
+ADMIN_KEY=TROQUE-POR-UMA-CHAVE-LONGA-E-ALEATORIA-PARA-CRIAR-USUARIOS
 ```
 
 ### Variáveis
@@ -212,7 +218,7 @@ ADMIN_KEY=chave-para-criar-usuarios
 | Variável | Obrigatório | Descrição |
 |----------|------------|-----------|
 | `PORT` | Não | Porta do servidor (padrão 80). Usada em `app.listen()` |
-| `NODE_ENV` | Não | Identificador do ambiente (ex: `busca-ligacoes`). Exibido em logs |
+| `NODE_ENV` | Não | Ambiente do Node. Em produção deve ser `production` (sem isso o Express vaza stack traces nos erros). |
 | `PUBLIC_PROTOCOL` | Não | Protocolo público (`http`/`https`), exibido no log |
 | `PUBLIC_HOST` | Não | Host público (IP ou DNS), exibido no log |
 | `AWS_*` | Sim | Credenciais + bucket + região |
@@ -276,7 +282,7 @@ s3-protoSearch/
 │   │   └── admin.js              # CRUD usuários + audit log + stats
 │   ├── services/
 │   │   ├── unifiedSearchService.js   # S3 → Local
-│   │   ├── s3SearchService.js        # Busca S3 + signed URLs
+│   │   ├── s3SearchService.js        # Busca S3
 │   │   └── localSearchService.js     # Busca em diretório local (streaming opendir)
 │   ├── swagger/
 │   │   ├── index.js                  # Montagem do spec OpenAPI 3.1
@@ -338,7 +344,7 @@ A especificação completa e interativa está disponível em **`/api-docs`** (Sw
 | `POST` | `/refresh` | Cookie `refresh_token` | Renovar access token |
 | `POST` | `/logout` | Bearer / x-api-key | Encerrar sessão |
 | `GET` | `/me` | Bearer / x-api-key | Dados do usuário atual |
-| `POST` | `/register` | `adminKey` no body | Criar novo usuário |
+| `POST` | `/register` | `adminKey` no body | Criar o PRIMEIRO usuário (fecha depois que existe um usuário) |
 | `POST` | `/buscar-arquivo` | Bearer / x-api-key | Buscar arquivo (SSE ou JSON) |
 | `POST` | `/cancel-search/{token}` | Bearer / x-api-key | Cancelar busca SSE |
 | `GET` | `/download-local` | Bearer / x-api-key | Baixar do sistema local |
@@ -468,6 +474,8 @@ docker compose up -d --build
 
 ### 5. Criar primeiro usuário admin
 
+> O `/register` só funciona enquanto a tabela de usuários estiver vazia. Depois disso ele retorna 403 — novos usuários são criados pelo admin no painel (`/admin/users`).
+
 ```bash
 curl -k -X POST https://s3-protosearch.local/register \
   -H "Content-Type: application/json" \
@@ -528,28 +536,33 @@ npm run dev                     # Node --watch com auto-restart
 
 ---
 
+## Deploy (produção)
+
+O deploy é manual, direto no servidor. Ajuste as variáveis necessárias no `.env` antes do rebuild:
+
+```bash
+git checkout main
+git pull
+docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
+```
+
+Não há pipeline de CI: testes, lint e cobertura são rodados localmente antes de cada commit (ver `AGENTS.md`).
+
+---
+
 ## Testes
 
-**267 testes — 14 arquivos — Vitest + Supertest**
+**448 testes — 17 arquivos — Vitest + Supertest, cobertura mínima de 90% em todas as métricas**
 
 | Comando | Descrição |
 |---------|-----------|
 | `npm test` | Roda todos os testes uma vez |
 | `npm run test:watch` | Modo watch (desenvolvimento) |
+| `npm run test:coverage` | Roda os testes com relatório de cobertura (mínimo de 90%) |
 | `npm run lint` | Verifica lint (ESLint + Prettier) |
 | `npm run lint:fix` | Corrige lint automaticamente |
 | `npm run format` | Formata código com Prettier |
 
-### Cobertura por fase
-
-| Fase | Arquivos | Testes |
-|------|----------|--------|
-| Foundation (validação, erros) | 2 | 44 |
-| Database (sqlite) | 1 | 13 |
-| Middleware + Utilitários | 3 | 39 |
-| Cache Redis | 1 | 12 |
-| Services (S3, Local, Unificado) | 3 | 33 |
-| Routes (auth, admin, search, download) | 4 | 126 |
 
 ---
 

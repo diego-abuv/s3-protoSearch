@@ -1,7 +1,9 @@
 function escapeHtml(str) {
   const div = document.createElement('div');
   div.textContent = str;
-  return div.innerHTML;
+  // textContent ja escapa <, > e &; aspas precisam de escape manual porque
+  // o resultado vai para dentro de atributos (ex: data-log='...').
+  return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 function formatDuration(seconds) {

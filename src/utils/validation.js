@@ -20,6 +20,15 @@ export function sanitizeInput(input) {
     .slice(0, 1024);
 }
 
+export const VALID_ROLES = ['admin', 'user'];
+
+export function validateRole(role) {
+  if (!VALID_ROLES.includes(role)) {
+    return 'Perfil inválido.';
+  }
+  return null;
+}
+
 export function validatePassword(password) {
   if (!password || password.length < 12) {
     return 'Senha deve ter no mínimo 12 caracteres.';
