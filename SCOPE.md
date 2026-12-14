@@ -1,87 +1,65 @@
-# SCOPE.md — Working standards for agents
+# SCOPE.md — Project specification
 
-These are the standards every agent (and human) follows when working on
-s3-protoSearch. They exist so changes arrive ready to review: small,
-verified, and easy to test locally before anything is merged.
+s3-protoSearch is an internal web application for locating call
+recordings and documents by protocol number and date. It searches an
+AWS S3 bucket first and falls back to corporate network folders
+(SharePoint shares) when the file is not in S3 or S3 fails. It runs
+only on the company internal network, behind Caddy with internal TLS,
+and is not exposed to the internet.
 
-## Workflow
+Working rules live in `AGENTS.md`. Setup, configuration and the API
+reference live in `README.md`. This document is the specification:
+what the system is, what is implemented, and what is planned.
 
-1. Work on a dedicated branch, never directly on `dev` or `main`.
-2. Do not publish commits, open a pull request, or merge without the
-   maintainer's explicit approval for that step.
-3. The maintainer reviews and tests locally (WSL/VS Code) before approving
-   publication, PR, and merge. Leave the branch in a state that can be
-   pulled and tested as-is.
-4. Keep changes scoped to what was asked. Non-blocking findings are
-   reported, not silently fixed in the same branch; they get their own
-   branch/PR when the maintainer decides to address them.
+## Users
 
-## Commits
+| Role | Who | What they do |
+|------|-----|--------------|
+| `user` | Legal, Fraud and Audit teams | Search by date and protocol, download recordings/documents |
+| `admin` | System administrator | Manage users, review the audit log, export audit data |
+| API key | Internal automations (n8n, RocketChat) | Search and download through the API |
 
-- One commit per responsibility. Do not mix unrelated changes.
-- Messages in English, Conventional Commits format:
-  `feat(scope): ...`, `fix(scope): ...`, `chore: ...`, `docs: ...`.
-- The message describes what the commit actually contains, in enough
-  detail that the history reads well on its own.
-- No references to third-party reviews, reviewers, or tools in commit
-  messages.
+## Implemented
 
-## Pull requests
+| Area | What exists today |
+|------|-------------------|
+| Search | Unified S3 → local search by date and protocol term, with a minimum term length, SSE progress streaming, search cancellation, concurrent-search deduplication and per-phase timeouts |
+| S3 | Listing by date prefix (configurable root prefixes, subfolders allowed), Redis cache per prefix with silent fallback, 1-hour signed URLs |
+| Local | Streaming directory reads over network shares, resilient fallback when S3 fails or misses |
+| Downloads | S3 and local downloads with strict key/path validation, symlink resolution, rate limiting and audit logging of successes, denials and errors |
+| Auth | JWT access token (15 min) plus rotating refresh token in an httpOnly cookie, strong password policy, `user`/`admin` roles, registration open only to create the first admin |
+| Admin | User CRUD with block/unblock, force logout and password reset; session revocation on password or role change; audit log with filters and CSV export; usage statistics |
+| Audit | Sensitive actions recorded in SQLite with 90-day retention |
+| Security | Rate limits on login, registration, refresh, search, downloads and API key attempts; CSP and security headers; API docs disabled in production; HTTPS only in Docker deployment |
+| Runtime | Docker with Node 22, Caddy reverse proxy with internal TLS, Redis cache, non-root container with healthcheck and compose hardening |
+| Quality | Automated tests with coverage thresholds of at least 90% on every metric, deterministic test environment independent of the local `.env` |
 
-- Title and description cover the **full diff** between the source and
-  target branches, not only the most recent commits.
-- Write simply and completely: what changed, why, how it was verified,
-  and any manual steps required at deploy time (migrations, permissions,
-  environment variables, one-off commands).
-- State test results honestly, including anything that could not be
-  verified in the agent's environment (for example, a Docker build).
+## Architecture decisions
 
-## Verification before committing
+- **Monolith, plain JavaScript.** One Express application serves the API
+  and the static front-end. No framework migration is planned for now;
+  the current stack is maintained and hardened as is.
+- **SQLite for users, sessions and audit.** Small, single-instance
+  internal system; the database file is written atomically.
+- **S3 first, local as fallback.** The bucket is the primary source;
+  network shares cover older or migrated recordings.
+- **Redis is optional.** It only caches S3 listings; without it the
+  search still works, just slower.
+- **Internal network only.** TLS comes from Caddy's internal CA; there
+  is no public exposure and no public registration.
 
-Run all of these and make sure they pass before any commit:
+## Planned / desired
 
-```bash
-npm ci
-npm test
-npm run lint
-npm run test:coverage
-```
+- Periodic base-image updates and version pinning as part of routine
+  maintenance.
+- A future framework migration (front-end and back-end together) is a
+  debate for later, weighed against effort and return; it is not
+  scheduled.
 
-- This project has no type-check or build script; tests and lint are the
-  gate. If a type-check/build step is added later, it joins this list.
-- When `Dockerfile` or a compose file changes, also verify the image
-  builds and the container starts healthy, or state clearly in the PR
-  that this still needs local verification.
-- New behavior needs a test. A bug fix needs a test that fails without
-  the fix.
-- Test coverage must stay at **90% or above** (statements, branches,
-  functions and lines), enforced by the thresholds in `vitest.config.js`.
-  Coverage is the safety net against surprise breakage: what gets
-  committed must already be validated automatically, before the
-  maintainer's local run. If a metric is below 90%, its threshold sits
-  at the current level and only moves up as coverage improves; never
-  lower a threshold to make a commit pass.
+## Out of scope
 
-## Dependencies and security
-
-- Always use patched, non-vulnerable dependency versions. Check
-  `npm audit` when adding or updating dependencies.
-- Development-only audit alerts that cannot reach the production image
-  (`npm ci --omit=dev`) may be deferred, but the decision and the reason
-  must be stated in the PR description.
-- This repository is public. Never commit real secrets, tokens, internal
-  hostnames, or notes describing unpatched vulnerabilities. Example
-  config files use obvious placeholders (for example `TROQUE-...` /
-  `CHANGE-ME-...`), never values that look real.
-- Security-sensitive changes (auth, sessions, downloads, rate limits,
-  input validation) must keep or improve the existing protections and
-  be covered by tests.
-
-## Code and docs
-
-- Follow the existing code style; run Prettier/ESLint conventions already
-  configured in the repo instead of introducing new ones.
-- Update the README or docs in the same branch when behavior, setup, or
-  required environment variables change.
-- Prefer clear, user-facing error messages in the UI; log the technical
-  detail server-side instead of exposing raw errors to the browser.
+- Public internet exposure or public user registration.
+- Editing, uploading or deleting recordings: the system only finds and
+  downloads them.
+- Multi-instance/high-availability deployment: it is a single internal
+  instance by design.
