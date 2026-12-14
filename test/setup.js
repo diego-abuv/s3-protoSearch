@@ -1,5 +1,5 @@
-// Ambiente deterministico para os testes: os servicos carregam o .env via
-// dotenv/config, entao sem isto a suite dependeria dos valores reais da
-// maquina (ex: nome do bucket). dotenv nao sobrescreve variaveis ja
-// definidas, entao estes valores vencem os do .env local.
+// Fixa o nome do bucket para os testes: os servicos carregam o .env via
+// dotenv/config e leem AWS_BUCKET_NAME na importacao, entao sem isto as
+// assercoes dependeriam do bucket real da maquina. dotenv nao sobrescreve
+// variaveis ja definidas, entao este valor vence o do .env local.
 process.env.AWS_BUCKET_NAME = 'test-bucket';
