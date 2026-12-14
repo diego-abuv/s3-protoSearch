@@ -24,7 +24,7 @@ what the system is, what is implemented, and what is planned.
 | Area | What exists today |
 |------|-------------------|
 | Search | Unified S3 → local search by date and protocol term, with a minimum term length, SSE progress streaming, search cancellation, concurrent-search deduplication and per-phase timeouts |
-| S3 | Listing by date prefix (configurable root prefixes, subfolders allowed), Redis cache per prefix with silent fallback, 1-hour signed URLs |
+| S3 | Listing by date prefix (configurable root prefixes, subfolders allowed), Redis cache per prefix with silent fallback, downloads proxied through `/download-s3` (signed URLs are not used) |
 | Local | Streaming directory reads over network shares, resilient fallback when S3 fails or misses |
 | Downloads | S3 and local downloads with strict key/path validation, symlink resolution, rate limiting and audit logging of successes, denials and errors |
 | Auth | JWT access token (15 min) plus rotating refresh token in an httpOnly cookie, strong password policy, `user`/`admin` roles, registration open only to create the first admin |

@@ -43,7 +43,7 @@ Aplicação web containerizada para busca unificada de arquivos de áudio/docume
 - **Busca unificada S3 → local**: Tenta o S3 primeiro; se falhar ou não encontrar, busca nos diretórios locais automaticamente.
 - **SSE streaming de progresso**: Backend emite eventos `progress`/`result` em tempo real via Server-Sent Events; frontend lê via `ReadableStream`.
 - **Streaming readdir (fast path)**: Usa `fs.opendir` + `dir.read()` em batches — lê o hour dir inteiro coletando todos os matches sem carregar todos os entries na memória (testado com 48K+ arquivos).
-- **URLs assinadas**: Links temporários de 1 hora sem expor credenciais AWS.
+- **Download proxiado**: Arquivos do S3 são baixados pela própria aplicação via `/download-s3`, com autenticação, rate limit e auditoria, sem expor credenciais AWS. URLs assinadas não são usadas.
 - **Fallback resiliente**: Falha de rede no S3 não quebra o fluxo — o fallback local é executado mesmo com erro.
 - **Autenticação JWT**: Login com access token em memória + refresh token em cookie httpOnly (rotação a cada uso).
 - **Painel administrativo**: CRUD de usuários, log de auditoria, estatísticas do sistema.
@@ -101,7 +101,7 @@ graph TD
             S3 -->|falha / não encontrou| LOCAL["Local Search<br/>opendir streaming<br/>+ findFiles depth 3"]
             LOCAL -->|encontrou| RJSON
             LOCAL -->|não encontrou| RJSON
-            S3 -->|URL assinada 1h| RJSON["Resposta JSON"]
+            S3 -->|downloadUrl /download-s3| RJSON["Resposta JSON"]
         end
 
         subgraph "Admin"
@@ -144,7 +144,7 @@ graph TD
 | Tecnologia | Função |
 |-----------|--------|
 | Node.js 22 + Express 5 | Servidor HTTP |
-| AWS SDK v3 (@aws-sdk/client-s3) | Cliente S3 com signed URLs |
+| AWS SDK v3 (@aws-sdk/client-s3) | Cliente S3 (listagem e download proxiado) |
 | Docker + docker-compose | Containerização |
 | Caddy 2 | Reverse proxy, TLS interno (self-signed), redirect HTTP→HTTPS |
 | Redis 7 + ioredis | Cache de listagens S3 (opcional, fallback silencioso) |
@@ -282,7 +282,7 @@ s3-protoSearch/
 │   │   └── admin.js              # CRUD usuários + audit log + stats
 │   ├── services/
 │   │   ├── unifiedSearchService.js   # S3 → Local
-│   │   ├── s3SearchService.js        # Busca S3 + signed URLs
+│   │   ├── s3SearchService.js        # Busca S3
 │   │   └── localSearchService.js     # Busca em diretório local (streaming opendir)
 │   ├── swagger/
 │   │   ├── index.js                  # Montagem do spec OpenAPI 3.1
