@@ -18,7 +18,9 @@ vi.mock('ioredis', () => {
   };
   mockRedis = instance;
   return {
-    default: function () {
+    default: function (url, options) {
+      instance.lastUrl = url;
+      instance.lastOptions = options;
       return instance;
     },
   };
@@ -36,6 +38,26 @@ describe('com REDIS_URL', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     _resetRedis();
+  });
+
+  it('cria cliente Redis com timeout curto, sem retries e handler de erro silencioso', async () => {
+    mockRedis.get.mockResolvedValue(null);
+    await cacheGet('mykey');
+    expect(mockRedis.lastUrl).toBe('redis://localhost:6379');
+    expect(mockRedis.lastOptions.connectTimeout).toBe(2000);
+    expect(mockRedis.lastOptions.maxRetriesPerRequest).toBe(1);
+    expect(mockRedis.lastOptions.retryStrategy()).toBeNull();
+    expect(mockRedis.on).toHaveBeenCalledWith('error', expect.any(Function));
+    const errorHandler = mockRedis.on.mock.calls[0][1];
+    expect(() => errorHandler(new Error('connection error'))).not.toThrow();
+  });
+
+  it('reutiliza a mesma instancia do Redis entre chamadas', async () => {
+    mockRedis.get.mockResolvedValue(JSON.stringify('value'));
+    await cacheGet('key1');
+    await cacheGet('key2');
+    expect(mockRedis.get).toHaveBeenCalledTimes(2);
+    expect(mockRedis.on).toHaveBeenCalledTimes(1);
   });
 
   it('cacheGet retorna valor parseado quando chave existe', async () => {

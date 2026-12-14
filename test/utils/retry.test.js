@@ -119,6 +119,20 @@ describe('isRetryable (interno)', () => {
     expect(fn).toHaveBeenCalledTimes(2);
   });
 
+  it('identifica erro retryavel pelo name quando nao ha message', async () => {
+    const err = { name: 'TimeoutError' };
+    const fn = vi.fn().mockRejectedValue(err);
+    await expect(withRetry(fn, { maxRetries: 2, baseDelay: 10 })).rejects.toBe(err);
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('nao retenta erro sem message nem name', async () => {
+    const err = {};
+    const fn = vi.fn().mockRejectedValue(err);
+    await expect(withRetry(fn, { maxRetries: 3, baseDelay: 10 })).rejects.toBe(err);
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
   it('nao retenta erro generico (ex: 403 forbidden)', async () => {
     const fn = vi.fn().mockRejectedValue(new Error('Forbidden'));
     await expect(withRetry(fn, { maxRetries: 3, baseDelay: 10 })).rejects.toThrow('Forbidden');

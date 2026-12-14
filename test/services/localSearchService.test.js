@@ -424,4 +424,388 @@ describe('findFileAndGetSignedUrl', () => {
 
     expect(result.arquivos).toBeNull();
   });
+
+  describe('classificacao de erros de acesso', () => {
+    it('classifica EPERM no gate de acesso como permissao', async () => {
+      mockFs.access.mockRejectedValue(makeErrno('EPERM', 'access', SEARCH_ROOT));
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, 'protocolo');
+
+      expect(result.erro).toBe('share indisponivel: Servidor:permissao');
+      expect(result._meta.sharesIndisponiveis).toEqual(['Servidor:permissao']);
+    });
+
+    it('classifica erro sem codigo no gate de acesso como erro generico', async () => {
+      mockFs.access.mockRejectedValue(new Error('falha inesperada ao acessar o share'));
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, 'protocolo');
+
+      expect(result.erro).toBe('share indisponivel: Servidor:erro');
+      expect(result._meta.sharesIndisponiveis).toEqual(['Servidor:erro']);
+    });
+
+    it('classifica EACCES mesmo quando o erro nao traz mensagem', async () => {
+      const err = new Error('');
+      err.code = 'EACCES';
+      mockFs.access.mockRejectedValue(err);
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, 'protocolo');
+
+      expect(result.erro).toBe('share indisponivel: Servidor:permissao');
+    });
+
+    it('marca o share como erro generico quando o stat falha sem codigo', async () => {
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockRejectedValue(new Error('falha generica no stat'));
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379');
+
+      expect(result.erro).toBe('share indisponivel: Servidor:erro');
+      expect(result._meta.sharesIndisponiveis).toEqual(['Servidor:erro']);
+    });
+
+    it('nao trata AbortError ao abrir diretorio de hora como falha de rede', async () => {
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockResolvedValue(undefined);
+      const abortErr = new Error('The operation was aborted');
+      abortErr.name = 'AbortError';
+      mockFs.opendir.mockRejectedValue(abortErr);
+      mockFs.readdir.mockImplementation(async (target) =>
+        target === SEARCH_ROOT
+          ? [{ name: TEST_YEAR, isDirectory: () => true }]
+          : [{ name: '15', isDirectory: () => true }],
+      );
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379');
+
+      expect(result.arquivos).toBeNull();
+      expect(result.erro).toBeUndefined();
+    });
+
+    it('nao retorna erro de rede quando a leitura do dia falha por permissao', async () => {
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockResolvedValue(undefined);
+      mockFs.readdir.mockImplementation(async (target) => {
+        if (target === SEARCH_ROOT) return [{ name: TEST_YEAR, isDirectory: () => true }];
+        throw makeErrno('EACCES', 'scandir', target);
+      });
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379');
+
+      expect(result.arquivos).toBeNull();
+      expect(result.erro).toBeUndefined();
+      expect(mockFs.opendir).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('configuracoes de caminho alternativas', () => {
+    afterEach(() => {
+      for (const key of [
+        'YEARS_SEM_PATH',
+        'YEARS_RAIZ',
+        'PATH_RAIZ',
+        'YEARS_FLAT',
+        'PATH_FLAT',
+        'YEARS_IP_TEST',
+        'PATH_IP_TEST',
+        'SERVER_NAMES',
+      ]) {
+        delete process.env[key];
+      }
+    });
+
+    it('ignora ano configurado em YEARS_ sem o PATH_ correspondente', async () => {
+      process.env.YEARS_SEM_PATH = '1997';
+
+      const result = await findFileAndGetSignedUrl('1997/01/02', 'protocolo');
+
+      expect(result.arquivos).toBeNull();
+      expect(result._meta.servers).toEqual([]);
+      expect(mockFs.access).not.toHaveBeenCalled();
+    });
+
+    it('considera montado share cuja base e a raiz do filesystem', async () => {
+      process.env.YEARS_RAIZ = '1996';
+      process.env.PATH_RAIZ = '/,sub1';
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockRejectedValue(makeEnoent('stat', '/sub1'));
+      mockFs.readFile.mockResolvedValue(MOUNTINFO_SEM_SHARE);
+
+      const result = await findFileAndGetSignedUrl('1996/01/02', '1768379');
+
+      expect(result.arquivos).toBeNull();
+      expect(result.erro).toBeUndefined();
+      expect(mockFs.readdir).not.toHaveBeenCalled();
+    });
+
+    it('aceita PATH_ sem subpastas, com raizes separadas por ponto e virgula', async () => {
+      process.env.YEARS_FLAT = '1995';
+      process.env.PATH_FLAT = '/mnt/flatA;/mnt/flatB';
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockResolvedValue(undefined);
+      mockFs.readdir.mockResolvedValue([{ name: '15', isDirectory: () => true }]);
+      mockFs.opendir.mockResolvedValue(makeMockDir([]));
+
+      const result = await findFileAndGetSignedUrl('1995/01/02', '1768379');
+
+      expect(result.arquivos).toBeNull();
+      expect(result.erro).toBeUndefined();
+      expect(mockFs.access).toHaveBeenCalledWith('/mnt/flatA');
+      expect(mockFs.access).toHaveBeenCalledWith('/mnt/flatB');
+      expect(result._meta.servers).toEqual(['Servidor', 'Servidor']);
+    });
+
+    it('ignora entradas invalidas de SERVER_NAMES e cai no fallback com ip', async () => {
+      process.env.YEARS_IP_TEST = TEST_YEAR;
+      process.env.PATH_IP_TEST = '/mnt/10-0-0-5/share';
+      process.env.SERVER_NAMES = ':SEM-IP,10-0-0-5:,entrada-sem-nome';
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockResolvedValue(undefined);
+      mockFs.readdir.mockResolvedValue([{ name: '15', isDirectory: () => true }]);
+      mockFs.opendir.mockResolvedValue(makeMockDir([]));
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379');
+
+      expect(result._meta.servers).toContain('Servidor 10-0-0-5');
+      expect(result._meta.servers).not.toContain('SEM-IP');
+    });
+
+    it('preserva dois pontos dentro do nome customizado em SERVER_NAMES', async () => {
+      process.env.YEARS_IP_TEST = TEST_YEAR;
+      process.env.PATH_IP_TEST = '/mnt/10-0-0-5/share';
+      process.env.SERVER_NAMES = '10-0-0-5:MEU:SERVIDOR';
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockResolvedValue(undefined);
+      mockFs.readdir.mockResolvedValue([{ name: '15', isDirectory: () => true }]);
+      mockFs.opendir.mockResolvedValue(makeMockDir([]));
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379');
+
+      expect(result._meta.servers).toContain('MEU:SERVIDOR');
+    });
+  });
+
+  describe('verificacao de mountinfo e da raiz do share', () => {
+    it('detecta share nao montado mesmo sem a raiz / no mountinfo', async () => {
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockRejectedValue(makeEnoent('stat', SEARCH_ROOT));
+      mockFs.readFile.mockResolvedValue('30 25 8:2 / /mnt rw,relatime - ext4 /dev/sda2 rw\n');
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379');
+
+      expect(result.erro).toBe('share indisponivel: Servidor:nao-montado');
+      expect(mockFs.readdir).not.toHaveBeenCalled();
+    });
+
+    it('usa a leitura da raiz quando o mountinfo nao tem relacao com o share', async () => {
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockRejectedValue(makeEnoent('stat', SEARCH_ROOT));
+      mockFs.readFile.mockResolvedValue('30 25 8:2 / /outro-mount rw,relatime - ext4 /dev/sda2 rw\n');
+      mockFs.readdir.mockResolvedValue([{ name: TEST_YEAR, isDirectory: () => true }]);
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379');
+
+      expect(result.arquivos).toBeNull();
+      expect(result.erro).toBeUndefined();
+      expect(mockFs.readdir).toHaveBeenCalledWith(SEARCH_ROOT);
+    });
+
+    it('marca share como rede quando a leitura da raiz falha com erro de rede', async () => {
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockRejectedValue(makeEnoent('stat', SEARCH_ROOT));
+      mockFs.readdir.mockRejectedValue(makeErrno('EHOSTDOWN', 'scandir', SEARCH_ROOT));
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379');
+
+      expect(result.erro).toBe('share indisponivel: Servidor:rede');
+      expect(result._meta.sharesIndisponiveis).toEqual(['Servidor:rede']);
+    });
+
+    it('nao degrada o share quando a leitura da raiz falha sem ser rede', async () => {
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockRejectedValue(makeEnoent('stat', SEARCH_ROOT));
+      mockFs.readdir.mockRejectedValue(makeErrno('EACCES', 'scandir', SEARCH_ROOT));
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379');
+
+      expect(result.arquivos).toBeNull();
+      expect(result.erro).toBeUndefined();
+      expect(result._meta.sharesIndisponiveis).toBeUndefined();
+    });
+  });
+
+  describe('varredura do dia sem correspondencias', () => {
+    function mockReaddirDiaERaiz(dayItems) {
+      mockFs.readdir.mockImplementation(async (target) =>
+        target === SEARCH_ROOT ? [{ name: TEST_YEAR, isDirectory: () => true }] : dayItems,
+      );
+    }
+
+    it('retorna null sem erro quando o diretorio do dia esta vazio', async () => {
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockResolvedValue(undefined);
+      mockReaddirDiaERaiz([]);
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379');
+
+      expect(result.arquivos).toBeNull();
+      expect(result.erro).toBeUndefined();
+      expect(mockFs.opendir).not.toHaveBeenCalled();
+    });
+
+    it('ignora arquivo solto do dia cujo nome nao corresponde ao protocolo', async () => {
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockResolvedValue(undefined);
+      mockReaddirDiaERaiz([{ name: 'outro_protocolo.wav', isDirectory: () => false }]);
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379');
+
+      expect(result.arquivos).toBeNull();
+      expect(result.erro).toBeUndefined();
+      expect(mockFs.opendir).not.toHaveBeenCalled();
+    });
+
+    it('streaming ignora subdiretorios e arquivos sem correspondencia ate achar o match', async () => {
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockResolvedValue(undefined);
+      mockReaddirDiaERaiz([{ name: '15', isDirectory: () => true }]);
+      mockFs.opendir.mockResolvedValue(
+        makeMockDir([
+          { name: 'subpasta', isDirectory: () => true },
+          { name: 'outro_protocolo.wav', isDirectory: () => false },
+          { name: '1768379_01_02_03.wav', isDirectory: () => false },
+        ]),
+      );
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379');
+
+      expect(result.arquivos).toHaveLength(1);
+      expect(result.arquivos[0].nomeParaDownload).toBe('1768379_01_02_03.wav');
+    });
+  });
+
+  describe('cancelamento durante a busca local', () => {
+    it('encontra arquivo normalmente com signal presente e nao abortado, reportando progresso', async () => {
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockResolvedValue(undefined);
+      mockFs.readdir.mockResolvedValue([{ name: '1768379_01_02_03.wav', isDirectory: () => false }]);
+      const onProgress = vi.fn();
+
+      const result = await findFileAndGetSignedUrl(
+        `${TEST_YEAR}/01/02`,
+        '1768379',
+        undefined,
+        new AbortController().signal,
+        onProgress,
+      );
+
+      expect(result.arquivos).toHaveLength(1);
+      expect(onProgress).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'local_share', message: expect.stringContaining('Escaneando') }),
+      );
+    });
+
+    it('para antes do proximo share quando o cancelamento ocorre no gate de acesso', async () => {
+      const controller = new AbortController();
+      mockFs.access.mockImplementation(async (target) => {
+        controller.abort();
+        throw makeErrno('EACCES', 'access', target);
+      });
+
+      const result = await findFileAndGetSignedUrl(
+        `${TEST_ALT_YEAR}/01/02`,
+        '1768379',
+        undefined,
+        controller.signal,
+      );
+
+      expect(mockFs.access).toHaveBeenCalledTimes(1);
+      expect(mockFs.access).toHaveBeenCalledWith('/mnt/alt/shareA');
+      expect(result.erro).toBe('share indisponivel: Servidor:permissao');
+    });
+
+    it('nao testa prefixos quando o cancelamento ocorre durante o gate de acesso', async () => {
+      const controller = new AbortController();
+      mockFs.access.mockImplementation(async () => {
+        controller.abort();
+      });
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379', undefined, controller.signal);
+
+      expect(result.arquivos).toBeNull();
+      expect(result.erro).toBe('conexão perdida');
+      expect(mockFs.stat).not.toHaveBeenCalled();
+    });
+
+    it('nao varre o dia quando o cancelamento ocorre durante o stat dos prefixos', async () => {
+      const controller = new AbortController();
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockImplementation(async () => {
+        controller.abort();
+      });
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379', undefined, controller.signal);
+
+      expect(result.arquivos).toBeNull();
+      expect(result.erro).toBe('conexão perdida');
+      expect(mockFs.readdir).not.toHaveBeenCalled();
+    });
+
+    it('interrompe a varredura do dia quando o cancelamento ocorre durante o readdir', async () => {
+      const controller = new AbortController();
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockResolvedValue(undefined);
+      mockFs.readdir.mockImplementation(async () => {
+        controller.abort();
+        return [{ name: '15', isDirectory: () => true }];
+      });
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379', undefined, controller.signal);
+
+      expect(result.arquivos).toBeNull();
+      expect(result.erro).toBe('conexão perdida');
+      expect(mockFs.opendir).not.toHaveBeenCalled();
+    });
+
+    it('nao abre o proximo diretorio de hora apos cancelamento no anterior', async () => {
+      const controller = new AbortController();
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockResolvedValue(undefined);
+      mockFs.readdir.mockResolvedValue([
+        { name: '15', isDirectory: () => true },
+        { name: '16', isDirectory: () => true },
+      ]);
+      mockFs.opendir.mockImplementation(async () => {
+        controller.abort();
+        return makeMockDir([]);
+      });
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379', undefined, controller.signal);
+
+      expect(mockFs.opendir).toHaveBeenCalledTimes(1);
+      expect(result.arquivos).toBeNull();
+      expect(result.erro).toBe('conexão perdida');
+    });
+
+    it('descarta match lido apos o cancelamento durante o streaming', async () => {
+      const controller = new AbortController();
+      mockFs.access.mockResolvedValue(undefined);
+      mockFs.stat.mockResolvedValue(undefined);
+      mockFs.readdir.mockResolvedValue([{ name: '15', isDirectory: () => true }]);
+      const dir = {
+        read: vi.fn(async () => {
+          controller.abort();
+          return { name: '1768379_01_02_03.wav', isDirectory: () => false };
+        }),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      mockFs.opendir.mockResolvedValue(dir);
+
+      const result = await findFileAndGetSignedUrl(`${TEST_YEAR}/01/02`, '1768379', undefined, controller.signal);
+
+      expect(result.arquivos).toBeNull();
+      expect(result.erro).toBe('conexão perdida');
+      expect(dir.close).toHaveBeenCalled();
+    });
+  });
 });

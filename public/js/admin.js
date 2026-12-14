@@ -1,5 +1,3 @@
-// admin.js — Painel de administracao
-
 const API = {
   async get(url) {
     const res = await Auth.authFetch(url);

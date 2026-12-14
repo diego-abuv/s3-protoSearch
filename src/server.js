@@ -53,7 +53,7 @@ async function startServer() {
     process.exit(1);
   }
 
-  // 4.5: segredos curtos sao faceis de adivinhar. Avisa em log (nao impede
+  // Segredos curtos sao faceis de adivinhar. Avisa em log (nao impede
   // a subida: os valores de producao sao desconhecidos aqui). Gere novos
   // com `openssl rand -hex 32` e rotacione os valores em producao.
   if (process.env.JWT_SECRET.length < 32) {

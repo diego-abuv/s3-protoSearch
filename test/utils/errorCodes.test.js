@@ -121,6 +121,18 @@ describe('translateError', () => {
   it('retorna mensagem fallback para erro desconhecido', () => {
     expect(translateError('erro generico')).toBe('Ocorreu um erro inesperado.');
   });
+
+  it('retorna mensagem fallback para mensagem vazia ou ausente', () => {
+    expect(translateError('')).toBe('Ocorreu um erro inesperado.');
+    expect(translateError(undefined)).toBe('Ocorreu um erro inesperado.');
+    expect(translateError(null)).toBe('Ocorreu um erro inesperado.');
+  });
+
+  it('retorna mensagem generica de rede para status de share desconhecido', () => {
+    expect(translateError('share indisponivel: STORAGE:desconhecido')).toBe(
+      'Servidor de rede indisponível. Tente novamente.',
+    );
+  });
 });
 
 describe('sanitizeError', () => {
@@ -142,5 +154,9 @@ describe('sanitizeError', () => {
 
   it('retorna mensagem generica para objeto sem message', () => {
     expect(sanitizeError({})).toBe('Erro desconhecido.');
+  });
+
+  it('retorna mensagem generica para Error sem mensagem', () => {
+    expect(sanitizeError(new Error(''))).toBe('Erro desconhecido.');
   });
 });

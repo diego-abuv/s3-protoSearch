@@ -1,4 +1,3 @@
-// userFilter.js — helpers para o filtro de usuario da auditoria
 (function (global) {
   const escapeAttr = (value) =>
     String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

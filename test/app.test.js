@@ -35,6 +35,26 @@ describe('createApp', () => {
     expect(res.status).toBe(404);
   });
 
+  it('retorna 404 para JS protegido sem cookie refresh_token', async () => {
+    const app = await createApp({ findFileAndGetSignedUrl: vi.fn() });
+    const res = await request(app).get('/js/search.js');
+    expect(res.status).toBe(404);
+    expect(res.text).toBe('Not found');
+  });
+
+  it('serve JS protegido quando ha cookie refresh_token', async () => {
+    const app = await createApp({ findFileAndGetSignedUrl: vi.fn() });
+    const res = await request(app).get('/js/search.js').set('Cookie', 'refresh_token=token-valido');
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toContain('javascript');
+  });
+
+  it('serve JS nao protegido sem cookie refresh_token', async () => {
+    const app = await createApp({ findFileAndGetSignedUrl: vi.fn() });
+    const res = await request(app).get('/js/app.js');
+    expect(res.status).toBe(200);
+  });
+
   it('mantem /api-docs fora de producao', async () => {
     process.env.NODE_ENV = 'test';
     const app = await createApp({ findFileAndGetSignedUrl: vi.fn() });

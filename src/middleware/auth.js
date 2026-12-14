@@ -1,17 +1,15 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
-import rateLimit from 'express-rate-limit';
+import { createRateLimiter } from '../utils/rateLimit.js';
 import { get } from '../db/sqlite.js';
 
 const JWT_SECRET = process.env.JWT_SECRET;
 const API_KEY = process.env.API_KEY;
 
-export const loginLimiter = rateLimit({
-  windowMs: 60 * 1000,
+export const loginLimiter = createRateLimiter({
   max: 5,
   standardHeaders: false,
-  legacyHeaders: false,
-  message: { error: 'Muitas tentativas de login. Tente novamente daqui um minuto.' },
+  message: 'Muitas tentativas de login. Tente novamente daqui um minuto.',
 });
 
 export function jwtMiddleware(req, res, next) {
@@ -42,7 +40,7 @@ export function jwtMiddleware(req, res, next) {
   }
 }
 
-// 4.5: comparacao em tempo constante. Comparar os hashes SHA-256 (e nao
+// Comparacao em tempo constante. Comparar os hashes SHA-256 (e nao
 // as chaves) evita o erro do timingSafeEqual com tamanhos diferentes e nao
 // expoe o tamanho da chave no tempo de resposta.
 export function safeApiKeyEqual(provided) {
@@ -52,16 +50,13 @@ export function safeApiKeyEqual(provided) {
   return crypto.timingSafeEqual(a, b);
 }
 
-// 4.5: a API key nao tinha limite para tentativas erradas.
-export const apiKeyLimiter = rateLimit({
-  windowMs: 60 * 1000,
+// A API key nao tinha limite para tentativas erradas.
+export const apiKeyLimiter = createRateLimiter({
   max: 60,
   // So as tentativas que falham contam: o volume legitimo (n8n) nao pode
   // consumir o limite que protege contra forca bruta.
   skipSuccessfulRequests: true,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Muitas tentativas com API key. Tente novamente daqui um minuto.' },
+  message: 'Muitas tentativas com API key. Tente novamente daqui um minuto.',
 });
 
 export function apiKeyMiddleware(req, res, next) {

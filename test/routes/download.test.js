@@ -100,6 +100,23 @@ describe('Download Routes', () => {
       expect(isValidS3Key('')).toBe(false);
       expect(isValidS3Key(null)).toBe(false);
     });
+
+    it('rejeita chave cuja raiz nao esta em AWS_PREFIX_ROOTS', () => {
+      process.env.AWS_PREFIX_ROOTS = 'audio';
+      try {
+        expect(isValidS3Key('audio/2024/01/02/test.mp3')).toBe(true);
+        expect(isValidS3Key('video/2024/01/02/test.mp3')).toBe(false);
+        expect(isValidS3Key('2024/01/02/test.mp3')).toBe(false);
+      } finally {
+        delete process.env.AWS_PREFIX_ROOTS;
+      }
+    });
+
+    it('rejeita dia fora do intervalo 1-31', () => {
+      expect(isValidS3Key('2024/01/32/test.mp3')).toBe(false);
+      expect(isValidS3Key('2024/01/00/test.mp3')).toBe(false);
+      expect(isValidS3Key('2024/01/31/test.mp3')).toBe(true);
+    });
   });
 
   describe('GET /download-local', () => {
@@ -168,6 +185,63 @@ describe('Download Routes', () => {
       expect(sqlite.logAudit).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'download_denied', details: 'origem=local' }),
       );
+    });
+
+    it('retorna 404 para arquivo inexistente dentro da base', async () => {
+      const sqlite = await import('../../src/db/sqlite.js');
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), 's3-base-'));
+      try {
+        process.env.PATH_SYMLINK_TEST = base;
+        const res = await request(app)
+          .get('/download-local')
+          .set('Authorization', `Bearer ${makeToken()}`)
+          .query({ file: path.join(base, 'nao-existe.mp3') });
+        expect(res.status).toBe(404);
+        expect(res.text).toContain('Arquivo nao encontrado');
+        expect(sqlite.logAudit).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'download' }));
+      } finally {
+        delete process.env.PATH_SYMLINK_TEST;
+        fs.rmSync(base, { recursive: true, force: true });
+      }
+    });
+
+    it('retorna 503 quando o realpath do share excede o timeout', async () => {
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), 's3-base-'));
+      const realpathSpy = vi
+        .spyOn(fs.promises, 'realpath')
+        .mockRejectedValue(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }));
+      try {
+        const file = path.join(base, 'gravacao.mp3');
+        fs.writeFileSync(file, 'audio');
+        process.env.PATH_SYMLINK_TEST = base;
+        const res = await request(app)
+          .get('/download-local')
+          .set('Authorization', `Bearer ${makeToken()}`)
+          .query({ file });
+        expect(res.status).toBe(503);
+        expect(res.text).toContain('Arquivo indisponivel no momento');
+      } finally {
+        realpathSpy.mockRestore();
+        delete process.env.PATH_SYMLINK_TEST;
+        fs.rmSync(base, { recursive: true, force: true });
+      }
+    });
+
+    it('retorna 403 para arquivo fora das bases mesmo com PATH_ vazio configurado', async () => {
+      const sqlite = await import('../../src/db/sqlite.js');
+      process.env.PATH_VAZIO_TEST = '';
+      try {
+        const res = await request(app)
+          .get('/download-local')
+          .set('Authorization', `Bearer ${makeToken()}`)
+          .query({ file: '/etc/hostname' });
+        expect(res.status).toBe(403);
+        expect(sqlite.logAudit).toHaveBeenCalledWith(
+          expect.objectContaining({ action: 'download_denied', details: 'origem=local' }),
+        );
+      } finally {
+        delete process.env.PATH_VAZIO_TEST;
+      }
     });
   });
 
@@ -284,6 +358,70 @@ describe('Download Routes', () => {
         .set('Authorization', `Bearer ${makeToken()}`)
         .query({ key: '2024/01/02/test.mp3', nome: 'custom_name.mp3' });
       expect(res.status).toBe(200);
+    });
+
+    it('usa o nome do arquivo da chave quando nome nao e informado', async () => {
+      mockSend.mockResolvedValue({ Body: Readable.from(['audio']), ContentType: 'audio/mpeg' });
+      const res = await request(app)
+        .get('/download-s3')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .query({ key: '2024/01/02/gravacao.mp3' });
+      expect(res.status).toBe(200);
+      expect(res.headers['content-disposition']).toContain('filename="gravacao.mp3"');
+    });
+
+    it('usa application/octet-stream quando o S3 nao informa ContentType', async () => {
+      mockSend.mockResolvedValue({ Body: Readable.from(['audio']) });
+      const res = await request(app)
+        .get('/download-s3')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .query({ key: '2024/01/02/test.mp3', nome: 'test.mp3' });
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toContain('application/octet-stream');
+    });
+
+    it('nao reflete ContentType invalido vindo do S3', async () => {
+      mockSend.mockResolvedValue({ Body: Readable.from(['<html>']), ContentType: 'text/html; charset=utf-8' });
+      const res = await request(app)
+        .get('/download-s3')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .query({ key: '2024/01/02/test.mp3', nome: 'test.mp3' });
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toContain('application/octet-stream');
+      expect(res.headers['content-type']).not.toContain('text/html');
+    });
+
+    it('usa filename "download" quando o nome so contem aspas', async () => {
+      mockSend.mockResolvedValue({ Body: Readable.from(['audio']), ContentType: 'audio/mpeg' });
+      const res = await request(app)
+        .get('/download-s3')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .query({ key: '2024/01/02/test.mp3', nome: '"""' });
+      expect(res.status).toBe(200);
+      expect(res.headers['content-disposition']).toContain('filename="download"');
+    });
+
+    it('loga aviso quando o stream do S3 cai no meio do download', async () => {
+      const logger = await import('../../src/utils/logger.js');
+      const brokenStream = new Readable({
+        read() {
+          this.destroy(new Error('stream caiu'));
+        },
+      });
+      mockSend.mockResolvedValue({ Body: brokenStream, ContentType: 'audio/mpeg' });
+      // Os headers ja foram enviados quando o stream quebra, entao o
+      // cliente ve a conexao encerrada em vez de uma resposta completa.
+      await request(app)
+        .get('/download-s3')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .query({ key: '2024/01/02/test.mp3', nome: 'test.mp3' })
+        .catch(() => null);
+      await vi.waitFor(() => {
+        const ctxLoggers = logger.createContextLogger.mock.results.map((r) => r.value);
+        expect(
+          ctxLoggers.some((l) => l.warn.mock.calls.some(([msg]) => String(msg).includes('Download interrompido'))),
+        ).toBe(true);
+      });
     });
   });
 });
